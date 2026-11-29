@@ -1,0 +1,48 @@
+name: Build LiteBoard APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+
+      - name: Build Release & Debug APKs
+        run: |
+          if [ -f "LiteBoard/settings.gradle.kts" ]; then cd LiteBoard; fi
+          keytool -genkeypair -v \
+            -keystore app/liteboard-release.jks \
+            -alias liteboard \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass liteboard123 -keypass liteboard123 \
+            -dname "CN=LiteBoard, OU=IME, O=LiteBoard, L=HCM, S=VN, C=VN"
+          gradle assembleRelease assembleDebug --stacktrace
+
+      - name: Upload Release APK (Ultra-light R8 minified)
+        uses: actions/upload-artifact@v4
+        with:
+          name: LiteBoard-Release-APK
+          path: "**/app/build/outputs/apk/release/*.apk"
+
+      - name: Upload Debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: LiteBoard-Debug-APK
+          path: "**/app/build/outputs/apk/debug/*.apk"
