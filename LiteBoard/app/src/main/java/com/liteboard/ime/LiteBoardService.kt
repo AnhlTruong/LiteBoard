@@ -69,7 +69,6 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
     private lateinit var translatePreviewTv: TextView
     private lateinit var translateGoBtn: TextView
     private lateinit var translateCloseBtn: TextView
-    private lateinit var langBadgeBtn: TextView
     private val toolbarIcons = mutableListOf<ImageView>()
     private val suggestionBtns = mutableListOf<TextView>()
     private val suggestionDividers = mutableListOf<View>()
@@ -193,6 +192,7 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
 
         menuToggleBtn = ImageView(this).apply {
             setImageResource(R.drawable.ic_grid_menu)
+            visibility = View.GONE
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             setPadding((10 * dp).toInt(), (10 * dp).toInt(), (10 * dp).toInt(), (10 * dp).toInt())
             layoutParams = LinearLayout.LayoutParams((44 * dp).toInt(), ViewGroup.LayoutParams.MATCH_PARENT)
@@ -270,7 +270,6 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
         addIconBtn(R.drawable.ic_emoji) { togglePanel(PanelMode.EMOJI) }
         addIconBtn(R.drawable.ic_clipboard) { togglePanel(PanelMode.CLIPBOARD) }
         addIconBtn(R.drawable.ic_translate) { toggleTranslateMode() }
-        addIconBtn(R.drawable.ic_edit) { togglePanel(PanelMode.TEXT_EDIT) }
         addIconBtn(R.drawable.ic_palette) {
             prefs.themeId = ThemeRegistry.nextThemeId(prefs.themeId)
             applyTheme()
@@ -279,29 +278,6 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
             prefs.cycleOneHandMode()
             keyboardView.refreshLayout()
         }
-
-        langBadgeBtn = TextView(this).apply {
-            text = prefs.vietnameseMode.shortLabel
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-            setTypeface(null, Typeface.BOLD)
-            gravity = Gravity.CENTER
-            maxLines = 1
-            setPadding((8 * dp).toInt(), (4 * dp).toInt(), (8 * dp).toInt(), (4 * dp).toInt())
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                (26 * dp).toInt()
-            ).apply {
-                marginStart = (2 * dp).toInt()
-                marginEnd = (2 * dp).toInt()
-            }
-            setOnClickListener {
-                onFeedback()
-                prefs.cycleVietnameseMode()
-                text = prefs.vietnameseMode.shortLabel
-                keyboardView.invalidate()
-            }
-        }
-        toolbarRow.addView(langBadgeBtn)
 
         addIconBtn(R.drawable.ic_settings) {
             val intent = Intent(this, SettingsActivity::class.java).apply {
@@ -738,13 +714,6 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
         toolbarIcons.forEach { iv ->
             iv.setColorFilter(palette.keyText, PorterDuff.Mode.SRC_IN)
         }
-        langBadgeBtn.text = prefs.vietnameseMode.shortLabel
-        langBadgeBtn.setTextColor(palette.hintText)
-        langBadgeBtn.background = GradientDrawable().apply {
-            setColor(palette.keyBg)
-            cornerRadius = 13f * dp
-            setStroke((1 * dp).toInt(), palette.keyBorder)
-        }
         suggestionDividers.forEach { div ->
             div.setBackgroundColor(palette.keyBorder)
         }
@@ -892,6 +861,7 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
     }
 
     private fun showToolbar() {
+        menuToggleBtn.visibility = View.GONE
         toolbarRow.visibility = View.VISIBLE
         suggestionRow.visibility = View.GONE
         quickClipRow.visibility = View.GONE
@@ -907,6 +877,7 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
             quickClipLabel.text = item.text.replace('\n', ' ')
         }
         quickClipShownOnce = true
+        menuToggleBtn.visibility = View.GONE
         toolbarRow.visibility = View.GONE
         suggestionRow.visibility = View.GONE
         quickClipRow.visibility = View.VISIBLE
@@ -944,6 +915,7 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
         for (i in suggestionDividers.indices) {
             suggestionDividers[i].visibility = if (i + 1 < res.slots.size && res.highlightIndex < 0) View.VISIBLE else View.INVISIBLE
         }
+        menuToggleBtn.visibility = View.VISIBLE
         toolbarRow.visibility = View.GONE
         quickClipRow.visibility = View.GONE
         suggestionRow.visibility = View.VISIBLE
