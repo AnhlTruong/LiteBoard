@@ -339,16 +339,7 @@ class LiteKeyboardView(
                 continue
             }
 
-            if (page == KeyboardPage.LETTERS && row.size == 9) {
-                val rowSpan = 9f * uniformW + 8f * gapX
-                var curX = startX + (boardW - rowSpan) / 2f
-                for (key in row) {
-                    renderedKeys.add(RenderedKey(key, RectF(curX, top, curX + uniformW, bottom)))
-                    curX += uniformW + gapX
-                }
-                continue
-            }
-
+            // Row 3 (SHIFT/Symbols + 7 center keys + BACKSPACE): stretch outer edge keys flush with Q and P
             if (row.size == 9 && (row.first().action == KeyAction.SHIFT ||
                     row.first().action == KeyAction.SWITCH_SYMBOLS ||
                     row.first().action == KeyAction.SWITCH_SYMBOLS_2)
@@ -364,6 +355,17 @@ class LiteKeyboardView(
                     curX += uniformW + gapX
                 }
                 renderedKeys.add(RenderedKey(row.last(), RectF(middleEndX + gapX, top, startX + boardW, bottom)))
+                continue
+            }
+
+            // Row 2 (a..l, 9 letter keys): centered with exact same uniformW as q..p
+            if (page == KeyboardPage.LETTERS && row.size == 9 && row.first().action == KeyAction.CHAR) {
+                val rowSpan = 9f * uniformW + 8f * gapX
+                var curX = startX + (boardW - rowSpan) / 2f
+                for (key in row) {
+                    renderedKeys.add(RenderedKey(key, RectF(curX, top, curX + uniformW, bottom)))
+                    curX += uniformW + gapX
+                }
                 continue
             }
 
