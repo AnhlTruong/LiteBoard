@@ -10,6 +10,7 @@ import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
+import android.text.InputType
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.ViewGroup
@@ -96,17 +97,16 @@ class SettingsActivity : Activity() {
         }
 
         root.addView(TextView(this).apply {
-            text = "LiteBoard v1.3"
+            text = "LiteBoard v1.8"
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 26f)
             setTypeface(null, Typeface.BOLD)
         })
         root.addView(TextView(this).apply {
-            text = "Siêu nhẹ · 5.200 từ · Học chuỗi tự động · Đa điểm mượt"
+            text = "Chống mất chữ · ~18.000 từ nén GZIP · Dán nhanh Ảnh & Chữ"
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             setPadding(0, (2 * dp).toInt(), 0, (16 * dp).toInt())
         })
 
-        // Setup buttons
         root.addView(sectionTitle("Kích hoạt nhanh"))
         val setupRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -137,14 +137,22 @@ class SettingsActivity : Activity() {
         root.addView(setupRow)
 
         root.addView(EditText(this).apply {
-            hint = "Gõ thử vài lần (vd: lên hải thần đi) để test học chuỗi..."
+            hint = "Gõ nhanh hoặc copy chữ/ảnh rồi chạm vào đây để test..."
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = (8 * dp).toInt() }
+        })
+
+        root.addView(EditText(this).apply {
+            hint = "Chạm để test bàn phím số (OTP / mã số)..."
+            inputType = InputType.TYPE_CLASS_NUMBER
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = (18 * dp).toInt() }
         })
 
-        // Vietnamese input mode
         root.addView(sectionTitle("Kiểu gõ tiếng Việt"))
         val viRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -171,7 +179,6 @@ class SettingsActivity : Activity() {
         }
         root.addView(viRow)
 
-        // Theme selector
         root.addView(sectionTitle("Giao diện (Theme)"))
         val themeContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -211,7 +218,6 @@ class SettingsActivity : Activity() {
         }
         root.addView(themeContainer)
 
-        // Custom Photo Background
         root.addView(sectionTitle("Ảnh nền cá nhân (từ thư viện ảnh)"))
         val hasWall = prefs.bgImagePath.isNotEmpty() && File(prefs.bgImagePath).exists()
         val wallRow = LinearLayout(this).apply {
@@ -269,7 +275,6 @@ class SettingsActivity : Activity() {
             })
         }
 
-        // Custom Accent Color
         root.addView(sectionTitle("Màu nhấn phím Enter / Shift"))
         val accentRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -303,7 +308,6 @@ class SettingsActivity : Activity() {
         }
         root.addView(accentRow)
 
-        // Layout, Height & Key Font Size
         root.addView(sectionTitle("Bố cục & Kích thước chữ"))
         val heightLabel = TextView(this).apply {
             text = "Chiều cao bàn phím: ${prefs.heightPercent}%"
@@ -349,9 +353,10 @@ class SettingsActivity : Activity() {
         root.addView(toggleRow("Hiển thị viền phím", prefs.showKeyBorders) { prefs.showKeyBorders = it })
         root.addView(toggleRow("Popup phóng to khi bấm phím", prefs.showKeyPopup) { prefs.showKeyPopup = it })
 
-        // Smart AI Learning & Typing
-        root.addView(sectionTitle("Gợi ý từ & Học thói quen gõ (Trên máy)"))
-        root.addView(toggleRow("Gợi ý từ & từ tiếp theo (5.200+ từ)", prefs.showSuggestions) { prefs.showSuggestions = it })
+        root.addView(sectionTitle("SmartCorrect, Dán nhanh & Học từ"))
+        root.addView(toggleRow("Hiện chip dán nhanh chữ / ảnh vừa sao chép", prefs.quickClipboardChip) { prefs.quickClipboardChip = it })
+        root.addView(toggleRow("Gợi ý từ & cụm từ (16k+ từ đơn & 11k+ cụm từ nén)", prefs.showSuggestions) { prefs.showSuggestions = it })
+        root.addView(toggleRow("Tự động sửa lỗi & tách từ khi bấm Space", prefs.autoCorrectEnabled) { prefs.autoCorrectEnabled = it })
         root.addView(toggleRow("Tự học cụm từ bạn hay gõ (AI N-gram)", prefs.smartLearningEnabled) { prefs.smartLearningEnabled = it })
 
         val (learnedWords, learnedPhrases) = WordPredictor.getLearnedStats(this)
@@ -380,7 +385,6 @@ class SettingsActivity : Activity() {
         root.addView(toggleRow("Nhấn đúp Space để chấm câu", prefs.doubleSpacePeriod) { prefs.doubleSpacePeriod = it })
         root.addView(toggleRow("Vuốt phím Space để di chuyển con trỏ", prefs.spaceCursorSwipe) { prefs.spaceCursorSwipe = it })
 
-        // Feedback
         root.addView(sectionTitle("Phản hồi khi gõ"))
         root.addView(toggleRow("Rung khi nhấn phím", prefs.hapticEnabled) { prefs.hapticEnabled = it })
         val hapticLabel = TextView(this).apply {

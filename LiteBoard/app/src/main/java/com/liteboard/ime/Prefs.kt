@@ -101,9 +101,17 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("show_suggestions", true)
         set(value) = sp.edit().putBoolean("show_suggestions", value).apply()
 
+    var autoCorrectEnabled: Boolean
+        get() = sp.getBoolean("auto_correct", true)
+        set(value) = sp.edit().putBoolean("auto_correct", value).apply()
+
     var smartLearningEnabled: Boolean
         get() = sp.getBoolean("smart_learning", true)
         set(value) = sp.edit().putBoolean("smart_learning", value).apply()
+
+    var quickClipboardChip: Boolean
+        get() = sp.getBoolean("quick_clip_chip", true)
+        set(value) = sp.edit().putBoolean("quick_clip_chip", value).apply()
 
     var oneHandMode: OneHandMode
         get() = OneHandMode.fromCode(sp.getInt("one_hand_mode", OneHandMode.OFF.code))

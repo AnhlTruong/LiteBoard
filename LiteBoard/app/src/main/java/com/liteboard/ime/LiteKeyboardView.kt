@@ -12,14 +12,19 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
+import android.util.TypedValue
+import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.widget.PopupWindow
+import android.widget.TextView
 import java.io.File
 import kotlin.math.abs
 
-enum class KeyboardPage { LETTERS, SYMBOLS_1, SYMBOLS_2 }
+enum class KeyboardPage { LETTERS, SYMBOLS_1, SYMBOLS_2, NUMPAD }
 enum class ShiftState { OFF, ONCE, CAPS_LOCK }
 
 interface KeyboardListener {
@@ -43,12 +48,15 @@ class LiteKeyboardView(
         set(value) {
             field = value
             updateBgShader()
+            updatePopupAppearance()
             invalidate()
         }
 
     var page: KeyboardPage = KeyboardPage.LETTERS
         set(value) {
             field = value
+            dismissKeyPopup()
+            requestLayout()
             rebuildKeyRects()
             invalidate()
         }
@@ -78,8 +86,25 @@ class LiteKeyboardView(
     private val dstRect = Rect()
 
     private val iconPath = Path()
-    private val popRect = RectF()
     private val pillRect = RectF()
+    private val locInWindow = IntArray(2)
+
+    private val dp = resources.displayMetrics.density
+    private val popupBgDrawable = GradientDrawable().apply {
+        cornerRadius = 11f * dp
+    }
+    private val popupTextView = TextView(context).apply {
+        gravity = Gravity.CENTER
+        typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+        background = popupBgDrawable
+        elevation = 8f * dp
+    }
+    private val keyPopupWindow = PopupWindow(popupTextView, 1, 1, false).apply {
+        isTouchable = false
+        isFocusable = false
+        isClippingEnabled = false
+        animationStyle = 0
+    }
 
     private var touchDownX = 0f
     private var touchDownY = 0f
@@ -105,6 +130,7 @@ class LiteKeyboardView(
         val alt = key.def.altChar
         if (alt != null && key.def.action == KeyAction.CHAR) {
             longPressTriggered = true
+            dismissKeyPopup()
             listener.onKeyChar(alt)
             listener.onFeedback()
             pressedKey = null
@@ -114,7 +140,6 @@ class LiteKeyboardView(
         }
     }
 
-    private val dp = resources.displayMetrics.density
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val dimPaint = Paint()
     private val keyPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -140,12 +165,67 @@ class LiteKeyboardView(
         textAlign = Paint.Align.RIGHT
         textSize = 9.5f * dp
     }
-    private val popupPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+    init {
+        updatePopupAppearance()
+    }
+
+    private fun updatePopupAppearance() {
+        popupBgDrawable.setColor(palette.popupBg)
+        popupBgDrawable.setStroke((1 * dp).toInt(), palette.keyBorder)
+        popupTextView.setTextColor(palette.keyText)
+    }
+
+    private fun showKeyPopup(item: RenderedKey?) {
+        if (!prefs.showKeyPopup || item == null || item.def.action != KeyAction.CHAR || page == KeyboardPage.NUMPAD || !isAttachedToWindow) {
+            dismissKeyPopup()
+            return
+        }
+        val keyScale = prefs.keyTextScalePercent / 100f
+        popupTextView.text = resolveLabel(item.def)
+        popupTextView.setTextSize(TypedValue.COMPLEX_UNIT_PX, 27f * dp * keyScale)
+
+        val popW = (item.rect.width() * 1.42f).toInt().coerceAtLeast((44 * dp).toInt())
+        val popH = (item.rect.height() * 1.24f).toInt().coerceAtLeast((54 * dp).toInt())
+
+        getLocationInWindow(locInWindow)
+        val x = (locInWindow[0] + item.rect.centerX() - popW / 2f)
+            .toInt()
+            .coerceIn(4, (width - popW - 4).coerceAtLeast(4))
+        val y = (locInWindow[1] + item.rect.top - popH - 6f * dp).toInt()
+
+        try {
+            if (keyPopupWindow.isShowing) {
+                keyPopupWindow.update(x, y, popW, popH)
+            } else {
+                keyPopupWindow.width = popW
+                keyPopupWindow.height = popH
+                keyPopupWindow.showAtLocation(this, Gravity.NO_GRAVITY, x, y)
+            }
+        } catch (_: Exception) {
+            dismissKeyPopup()
+        }
+    }
+
+    fun dismissKeyPopup() {
+        try {
+            if (keyPopupWindow.isShowing) {
+                keyPopupWindow.dismiss()
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        dismissKeyPopup()
+        super.onDetachedFromWindow()
+    }
 
     private fun currentRows(): List<List<KeyDef>> = when (page) {
         KeyboardPage.LETTERS -> KeyboardLayouts.lettersRows(prefs.showNumberRow, prefs.showEmojiKey)
         KeyboardPage.SYMBOLS_1 -> KeyboardLayouts.symbols1Rows
         KeyboardPage.SYMBOLS_2 -> KeyboardLayouts.symbols2Rows
+        KeyboardPage.NUMPAD -> KeyboardLayouts.numpadRows
     }
 
     fun refreshLayout() {
@@ -186,7 +266,11 @@ class LiteKeyboardView(
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val width = MeasureSpec.getSize(widthMeasureSpec)
         val rows = currentRows().size
-        val baseRowDp = if (rows >= 5) 46f else 54f
+        val baseRowDp = when {
+            page == KeyboardPage.NUMPAD -> 56f
+            rows >= 5 -> 46f
+            else -> 54f
+        }
         val scaledHeight = (rows * baseRowDp * dp * (prefs.heightPercent / 100f) + 22f * dp).toInt()
         setMeasuredDimension(width, scaledHeight)
     }
@@ -227,22 +311,81 @@ class LiteKeyboardView(
         }
 
         val rowH = (height - padTop - padBottom - gapY * (rows.size - 1)) / rows.size
+        val uniformW = (boardW - gapX * 9f) / 10f
 
         for (rIdx in rows.indices) {
             val row = rows[rIdx]
-            val totalWeight = row.sumOf { it.weight.toDouble() }.toFloat()
-            val isStaggeredRow = (page == KeyboardPage.LETTERS && row.size == 9)
-            val rowInset = if (isStaggeredRow) boardW * 0.05f else 0f
-            val rowW = boardW - rowInset * 2
-            val availableW = rowW - gapX * (row.size - 1)
-
-            var curX = startX + rowInset
             val top = padTop + rIdx * (rowH + gapY)
+            val bottom = top + rowH
 
-            for (key in row) {
-                val keyW = availableW * (key.weight / totalWeight)
-                renderedKeys.add(RenderedKey(key, RectF(curX, top, curX + keyW, top + rowH)))
-                curX += keyW + gapX
+            if (page == KeyboardPage.NUMPAD) {
+                val totalW = row.sumOf { it.weight.toDouble() }.toFloat()
+                val availW = boardW - gapX * (row.size - 1)
+                var curX = startX
+                for (key in row) {
+                    val kw = availW * (key.weight / totalW)
+                    renderedKeys.add(RenderedKey(key, RectF(curX, top, curX + kw, bottom)))
+                    curX += kw + gapX
+                }
+                continue
+            }
+
+            if (row.size == 10) {
+                var curX = startX
+                for (key in row) {
+                    renderedKeys.add(RenderedKey(key, RectF(curX, top, curX + uniformW, bottom)))
+                    curX += uniformW + gapX
+                }
+                continue
+            }
+
+            if (page == KeyboardPage.LETTERS && row.size == 9) {
+                val rowSpan = 9f * uniformW + 8f * gapX
+                var curX = startX + (boardW - rowSpan) / 2f
+                for (key in row) {
+                    renderedKeys.add(RenderedKey(key, RectF(curX, top, curX + uniformW, bottom)))
+                    curX += uniformW + gapX
+                }
+                continue
+            }
+
+            if (row.size == 9 && (row.first().action == KeyAction.SHIFT ||
+                    row.first().action == KeyAction.SWITCH_SYMBOLS ||
+                    row.first().action == KeyAction.SWITCH_SYMBOLS_2)
+            ) {
+                val middleSpan = 7f * uniformW + 6f * gapX
+                val middleStartX = startX + (boardW - middleSpan) / 2f
+                val middleEndX = middleStartX + middleSpan
+
+                renderedKeys.add(RenderedKey(row.first(), RectF(startX, top, middleStartX - gapX, bottom)))
+                var curX = middleStartX
+                for (i in 1..7) {
+                    renderedKeys.add(RenderedKey(row[i], RectF(curX, top, curX + uniformW, bottom)))
+                    curX += uniformW + gapX
+                }
+                renderedKeys.add(RenderedKey(row.last(), RectF(middleEndX + gapX, top, startX + boardW, bottom)))
+                continue
+            }
+
+            val edgeW = uniformW * 1.48f
+            val leftKey = row.first()
+            val rightKey = row.last()
+            renderedKeys.add(RenderedKey(leftKey, RectF(startX, top, startX + edgeW, bottom)))
+            renderedKeys.add(RenderedKey(rightKey, RectF(startX + boardW - edgeW, top, startX + boardW, bottom)))
+
+            val innerKeys = row.subList(1, row.size - 1)
+            val spaceIdx = innerKeys.indexOfFirst { it.action == KeyAction.SPACE }
+            val nonSpaceCount = innerKeys.size - 1
+            val innerStartX = startX + edgeW + gapX
+            val innerEndX = startX + boardW - edgeW - gapX
+            val totalInnerGaps = (innerKeys.size - 1) * gapX
+            val spaceW = (innerEndX - innerStartX - nonSpaceCount * uniformW - totalInnerGaps).coerceAtLeast(uniformW * 2f)
+
+            var curX = innerStartX
+            for (i in innerKeys.indices) {
+                val kw = if (i == spaceIdx) spaceW else uniformW
+                renderedKeys.add(RenderedKey(innerKeys[i], RectF(curX, top, curX + kw, bottom)))
+                curX += kw + gapX
             }
         }
     }
@@ -284,7 +427,7 @@ class LiteKeyboardView(
             val isPressed = item == pressedKey
             val action = item.def.action
             val isPillKey = action == KeyAction.ENTER || action == KeyAction.SWITCH_SYMBOLS || action == KeyAction.SWITCH_LETTERS
-            val radius = if (isPillKey) item.rect.height() * 0.45f else 8.5f * dp
+            val radius = if (isPillKey) item.rect.height() * 0.48f else 8.5f * dp
 
             val useGradientAccent = !isPressed &&
                 (action == KeyAction.ENTER || (action == KeyAction.SHIFT && shiftState != ShiftState.OFF)) &&
@@ -356,8 +499,9 @@ class LiteKeyboardView(
                     textPaint.color = fgColor
                     textPaint.textSize = when {
                         action == KeyAction.SPACE -> 13f * dp
+                        page == KeyboardPage.NUMPAD && label.length == 1 -> 24f * dp * keyScale
                         label.length > 2 -> 14f * dp
-                        else -> 21f * dp * keyScale
+                        else -> 21.5f * dp * keyScale
                     }
                     val textY = item.rect.centerY() - (textPaint.descent() + textPaint.ascent()) / 2f
                     canvas.drawText(label, item.rect.centerX(), textY, textPaint)
@@ -365,28 +509,10 @@ class LiteKeyboardView(
             }
 
             val alt = item.def.altChar
-            if (alt != null && page == KeyboardPage.LETTERS && !(prefs.showNumberRow && alt[0].isDigit())) {
+            if (alt != null && page == KeyboardPage.LETTERS && !prefs.showNumberRow && alt[0].isDigit()) {
                 hintPaint.color = if (hasPhoto) 0xCCFFFFFF.toInt() else palette.hintText
                 canvas.drawText(alt, item.rect.right - 4.5f * dp, item.rect.top + 11.5f * dp, hintPaint)
             }
-        }
-
-        val active = pressedKey
-        if (prefs.showKeyPopup && active != null && active.def.action == KeyAction.CHAR) {
-            val popW = active.rect.width() * 1.25f
-            val popH = active.rect.height() * 1.15f
-            val cx = active.rect.centerX().coerceIn(popW / 2f + 2f * dp, width - popW / 2f - 2f * dp)
-            val bottom = active.rect.top - 5f * dp
-            val top = (bottom - popH).coerceAtLeast(2f * dp)
-            popRect.set(cx - popW / 2f, top, cx + popW / 2f, top + popH)
-
-            popupPaint.color = palette.popupBg
-            canvas.drawRoundRect(popRect, 10f * dp, 10f * dp, popupPaint)
-
-            textPaint.color = palette.keyText
-            textPaint.textSize = 25f * dp * keyScale
-            val popY = popRect.centerY() - (textPaint.descent() + textPaint.ascent()) / 2f
-            canvas.drawText(resolveLabel(active.def), popRect.centerX(), popY, textPaint)
         }
     }
 
@@ -525,6 +651,7 @@ class LiteKeyboardView(
                     val step = 13f * dp
                     if (!spaceSwipeActive && abs(dx) > step) {
                         spaceSwipeActive = true
+                        dismissKeyPopup()
                         handler.removeCallbacks(longPressRunnable)
                     }
                     if (spaceSwipeActive) {
@@ -544,6 +671,7 @@ class LiteKeyboardView(
 
                 if (active.def.action == KeyAction.BACKSPACE && !backspaceSwipeConsumed && dx < -34f * dp && abs(dy) < 42f * dp) {
                     backspaceSwipeConsumed = true
+                    dismissKeyPopup()
                     handler.removeCallbacks(longPressRunnable)
                     handler.removeCallbacks(repeatBackspaceRunnable)
                     listener.onDeleteWord()
@@ -551,13 +679,15 @@ class LiteKeyboardView(
                     return true
                 }
 
+                // Only switch hovered key if finger clearly moved outside the original key bounds (prevents accidental slip!)
                 if (!spaceSwipeActive && !backspaceSwipeConsumed && !longPressTriggered) {
                     val hovered = findKeyAt(curX, curY)
-                    if (hovered != null && hovered != pressedKey) {
+                    if (hovered != null && hovered != pressedKey && (abs(dx) > 10f * dp || abs(dy) > 10f * dp)) {
                         pressedKey = hovered
+                        showKeyPopup(hovered)
                         handler.removeCallbacks(longPressRunnable)
                         handler.removeCallbacks(repeatBackspaceRunnable)
-                        handler.postDelayed(longPressRunnable, 360L)
+                        handler.postDelayed(longPressRunnable, 380L)
                         invalidate()
                     }
                 }
@@ -580,6 +710,7 @@ class LiteKeyboardView(
             MotionEvent.ACTION_CANCEL -> {
                 handler.removeCallbacks(longPressRunnable)
                 handler.removeCallbacks(repeatBackspaceRunnable)
+                dismissKeyPopup()
                 activePointerId = MotionEvent.INVALID_POINTER_ID
                 pressedKey = null
                 invalidate()
@@ -601,9 +732,10 @@ class LiteKeyboardView(
         pressedKey = findKeyAt(x, y)
         if (pressedKey != null) {
             listener.onFeedback()
+            showKeyPopup(pressedKey)
             handler.removeCallbacks(longPressRunnable)
             handler.removeCallbacks(repeatBackspaceRunnable)
-            handler.postDelayed(longPressRunnable, 360L)
+            handler.postDelayed(longPressRunnable, 380L)
             invalidate()
         }
     }
@@ -611,6 +743,7 @@ class LiteKeyboardView(
     private fun finishKeyPress() {
         handler.removeCallbacks(longPressRunnable)
         handler.removeCallbacks(repeatBackspaceRunnable)
+        dismissKeyPopup()
         val active = pressedKey
         activePointerId = MotionEvent.INVALID_POINTER_ID
         pressedKey = null

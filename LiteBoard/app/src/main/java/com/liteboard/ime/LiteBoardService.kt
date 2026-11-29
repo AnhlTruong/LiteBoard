@@ -1,5 +1,6 @@
 package com.liteboard.ime
 
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -9,10 +10,13 @@ import android.graphics.drawable.GradientDrawable
 import android.inputmethodservice.InputMethodService
 import android.media.AudioManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.text.InputType
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
@@ -20,12 +24,18 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputContentInfo
 import android.widget.FrameLayout
 import android.widget.GridLayout
+import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 
 class LiteBoardService : InputMethodService(), KeyboardListener {
 
@@ -34,31 +44,78 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
     private val clipboardStore = ClipboardStore()
     private var clipboardManager: ClipboardManager? = null
 
+    // Off-UI-thread prediction executor so typing NEVER stutters or drops letters!
+    private val suggestExecutor = Executors.newSingleThreadExecutor()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val suggestGen = AtomicInteger(0)
+
     private lateinit var rootContainer: LinearLayout
-    private lateinit var topBarHost: FrameLayout
+    private lateinit var topBarContainer: LinearLayout
+    private lateinit var menuToggleBtn: ImageView
+    private lateinit var topContentHost: FrameLayout
     private lateinit var toolbarRow: LinearLayout
     private lateinit var suggestionRow: LinearLayout
+    private lateinit var quickClipRow: LinearLayout
+    private lateinit var quickClipIcon: ImageView
+    private lateinit var quickClipLabel: TextView
+    private lateinit var quickClipDismiss: TextView
     private lateinit var langBadgeBtn: TextView
     private val toolbarIcons = mutableListOf<ImageView>()
     private val suggestionBtns = mutableListOf<TextView>()
+    private val suggestionDividers = mutableListOf<View>()
     private lateinit var panelHost: FrameLayout
     private lateinit var keyboardView: LiteKeyboardView
 
     private var activePanel: PanelMode = PanelMode.KEYBOARD
+    private var menuForcedOpen = false
     private var selectedEmojiCategory = 0
     private var lastSpaceTime = 0L
     private var selectModeActive = false
     private var suggestionReplaceMode = true
 
+    // Quick-Paste Clipboard Chip state (visible for 90s after copying text or image)
+    private var quickClipItem: ClipItem? = null
+    private var quickClipDismissedKey: String? = null
+
+    // Active SwiftKey-style autocorrect state + 1-tap Backspace undo memory
+    @Volatile private var pendingAutoCorrect: String? = null
+    private var lastAutoRaw: String? = null
+    private var lastAutoCommitted: String? = null
+
     private enum class PanelMode { KEYBOARD, EMOJI, CLIPBOARD, TEXT_EDIT }
 
     private val clipListener = ClipboardManager.OnPrimaryClipChangedListener {
-        val clip = clipboardManager?.primaryClip
-        if (clip != null && clip.itemCount > 0) {
-            val text = clip.getItemAt(0).coerceToText(this)?.toString()
-            clipboardStore.addClip(text)
+        captureCurrentClipboard(showQuickChip = true)
+    }
+
+    private fun captureCurrentClipboard(showQuickChip: Boolean) {
+        val clip = clipboardManager?.primaryClip ?: return
+        if (clip.itemCount <= 0) return
+        val desc = clip.description
+        val item0 = clip.getItemAt(0)
+
+        val uri = item0.uri
+        val imageMime = (0 until (desc?.mimeTypeCount ?: 0))
+            .mapNotNull { desc?.getMimeType(it) }
+            .firstOrNull { it.startsWith("image/") }
+
+        val captured: ClipItem? = if (uri != null && imageMime != null) {
+            clipboardStore.addImageClip(uri, imageMime)
+        } else {
+            val text = item0.coerceToText(this)?.toString()
+            clipboardStore.addTextClip(text)
+        }
+
+        if (captured != null && showQuickChip && prefs.quickClipboardChip) {
+            quickClipItem = captured
+            quickClipDismissedKey = null
+        }
+
+        if (::rootContainer.isInitialized) {
             if (activePanel == PanelMode.CLIPBOARD) {
                 renderClipboardPanel()
+            } else {
+                updateTopBarState()
             }
         }
     }
@@ -69,20 +126,18 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
         predictor = WordPredictor(this, prefs)
         clipboardManager = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         clipboardManager?.addPrimaryClipChangedListener(clipListener)
-        clipboardManager?.primaryClip?.let { clip ->
-            if (clip.itemCount > 0) {
-                clipboardStore.addClip(clip.getItemAt(0).coerceToText(this)?.toString())
-            }
-        }
+        captureCurrentClipboard(showQuickChip = false)
     }
 
     override fun onDestroy() {
         predictor.flushNow()
+        suggestExecutor.shutdownNow()
         clipboardManager?.removePrimaryClipChangedListener(clipListener)
         super.onDestroy()
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
+        if (::keyboardView.isInitialized) keyboardView.dismissKeyPopup()
         predictor.flushNow()
         super.onFinishInputView(finishingInput)
     }
@@ -97,14 +152,42 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
             )
         }
 
-        topBarHost = FrameLayout(this).apply {
+        topBarContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                (42 * dp).toInt()
+                (44 * dp).toInt()
             )
+            setPadding((4 * dp).toInt(), 0, (6 * dp).toInt(), 0)
         }
 
-        buildCachedToolbarAndSuggestions(dp)
+        menuToggleBtn = ImageView(this).apply {
+            setImageResource(R.drawable.ic_grid_menu)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding((10 * dp).toInt(), (10 * dp).toInt(), (10 * dp).toInt(), (10 * dp).toInt())
+            layoutParams = LinearLayout.LayoutParams((44 * dp).toInt(), ViewGroup.LayoutParams.MATCH_PARENT)
+            setOnClickListener {
+                onFeedback()
+                if (activePanel != PanelMode.KEYBOARD) {
+                    activePanel = PanelMode.KEYBOARD
+                    showKeyboardPanel()
+                    menuForcedOpen = true
+                } else {
+                    menuForcedOpen = !menuForcedOpen
+                }
+                updateTopBarState()
+            }
+        }
+
+        topContentHost = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+        }
+
+        buildCachedTopBarViews(dp)
+
+        topBarContainer.addView(menuToggleBtn)
+        topBarContainer.addView(topContentHost)
 
         panelHost = FrameLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(
@@ -116,21 +199,22 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
         keyboardView = LiteKeyboardView(this, prefs, this)
         panelHost.addView(keyboardView)
 
-        rootContainer.addView(topBarHost)
+        rootContainer.addView(topBarContainer)
         rootContainer.addView(panelHost)
 
         applyTheme()
         return rootContainer
     }
 
-    private fun buildCachedToolbarAndSuggestions(dp: Float) {
+    private fun buildCachedTopBarViews(dp: Float) {
         toolbarIcons.clear()
         suggestionBtns.clear()
+        suggestionDividers.clear()
 
+        // 1. Toolbar icons row
         toolbarRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding((6 * dp).toInt(), 0, (6 * dp).toInt(), 0)
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
@@ -141,7 +225,7 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
             val iv = ImageView(this).apply {
                 setImageResource(resId)
                 scaleType = ImageView.ScaleType.CENTER_INSIDE
-                setPadding((8 * dp).toInt(), (9 * dp).toInt(), (8 * dp).toInt(), (9 * dp).toInt())
+                setPadding((6 * dp).toInt(), (10 * dp).toInt(), (6 * dp).toInt(), (10 * dp).toInt())
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
                 setOnClickListener {
                     onFeedback()
@@ -194,11 +278,11 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
             startActivity(intent)
         }
 
+        // 2. Suggestions strip
         suggestionRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             visibility = View.GONE
-            setPadding((6 * dp).toInt(), 0, (6 * dp).toInt(), 0)
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
@@ -206,16 +290,28 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
         }
 
         for (i in 0 until 3) {
+            if (i > 0) {
+                val divider = View(this).apply {
+                    layoutParams = LinearLayout.LayoutParams((1 * dp).toInt(), (20 * dp).toInt())
+                }
+                suggestionDividers.add(divider)
+                suggestionRow.addView(divider)
+            }
             val tv = TextView(this).apply {
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f)
                 gravity = Gravity.CENTER
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+                setPadding((6 * dp).toInt(), (4 * dp).toInt(), (6 * dp).toInt(), (4 * dp).toInt())
+                layoutParams = LinearLayout.LayoutParams(0, (34 * dp).toInt(), 1f).apply {
+                    marginStart = (3 * dp).toInt()
+                    marginEnd = (3 * dp).toInt()
+                }
                 setOnClickListener {
                     val word = text?.toString() ?: return@setOnClickListener
                     if (word.isEmpty()) return@setOnClickListener
-                    val (prev2, prev1) = getContextWordsBeforeCurrent(replacingCurrent = suggestionReplaceMode)
+                    clearUndoState()
+                    val (prev2, prev1, _) = extractTrailingContext()
                     if (suggestionReplaceMode) {
                         replaceCurrentWord("$word ")
                     } else {
@@ -230,15 +326,124 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
             suggestionRow.addView(tv)
         }
 
-        topBarHost.addView(toolbarRow)
-        topBarHost.addView(suggestionRow)
+        // 3. Quick Clipboard Paste Chip (Text or Image) right on the top toolbar!
+        quickClipRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            setPadding((4 * dp).toInt(), (4 * dp).toInt(), (4 * dp).toInt(), (4 * dp).toInt())
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+
+        val chipPill = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding((10 * dp).toInt(), (4 * dp).toInt(), (10 * dp).toInt(), (4 * dp).toInt())
+            layoutParams = LinearLayout.LayoutParams(0, (34 * dp).toInt(), 1f)
+            setOnClickListener {
+                val clip = quickClipItem ?: return@setOnClickListener
+                onFeedback()
+                pasteClipItem(clip)
+                quickClipDismissedKey = clip.key
+                quickClipItem = null
+                updateTopBarState()
+            }
+        }
+
+        quickClipIcon = ImageView(this).apply {
+            setImageResource(R.drawable.ic_clipboard)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            layoutParams = LinearLayout.LayoutParams((18 * dp).toInt(), (18 * dp).toInt()).apply {
+                marginEnd = (8 * dp).toInt()
+            }
+        }
+
+        quickClipLabel = TextView(this).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+
+        chipPill.addView(quickClipIcon)
+        chipPill.addView(quickClipLabel)
+
+        quickClipDismiss = TextView(this).apply {
+            text = "✕"
+            gravity = Gravity.CENTER
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            layoutParams = LinearLayout.LayoutParams((34 * dp).toInt(), (34 * dp).toInt()).apply {
+                marginStart = (4 * dp).toInt()
+            }
+            setOnClickListener {
+                onFeedback()
+                quickClipDismissedKey = quickClipItem?.key
+                quickClipItem = null
+                updateTopBarState()
+            }
+        }
+
+        quickClipRow.addView(chipPill)
+        quickClipRow.addView(quickClipDismiss)
+
+        topContentHost.addView(toolbarRow)
+        topContentHost.addView(suggestionRow)
+        topContentHost.addView(quickClipRow)
+    }
+
+    private fun pasteClipItem(clip: ClipItem) {
+        val ic = currentInputConnection ?: return
+        if (clip.isImage && clip.imageUri != null) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N_MR1) {
+                try {
+                    val desc = ClipDescription("LiteBoard Image", arrayOf(clip.mimeType))
+                    val info = InputContentInfo(clip.imageUri, desc, null)
+                    val ok = ic.commitContent(info, InputConnection.INPUT_CONTENT_GRANT_READ_URI_PERMISSION, null)
+                    if (!ok) {
+                        Toast.makeText(this, "Ô nhập này không hỗ trợ dán ảnh trực tiếp.", Toast.LENGTH_SHORT).show()
+                    }
+                } catch (_: Exception) {
+                    Toast.makeText(this, "Không thể dán ảnh vào ứng dụng này.", Toast.LENGTH_SHORT).show()
+                }
+            } else {
+                Toast.makeText(this, "Cần Android 7.1+ để dán ảnh trực tiếp.", Toast.LENGTH_SHORT).show()
+            }
+        } else if (clip.text.isNotEmpty()) {
+            ic.commitText(clip.text, 1)
+        }
+    }
+
+    private fun hasActiveQuickClip(): Boolean {
+        if (!prefs.quickClipboardChip) return false
+        val item = quickClipItem ?: return false
+        if (item.key == quickClipDismissedKey) return false
+        val ageMs = System.currentTimeMillis() - item.timestampMs
+        if (ageMs > 90_000L) {
+            quickClipItem = null
+            return false
+        }
+        return true
+    }
+
+    private fun clearUndoState() {
+        lastAutoRaw = null
+        lastAutoCommitted = null
     }
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
         activePanel = PanelMode.KEYBOARD
+        menuForcedOpen = false
         selectModeActive = false
+        pendingAutoCorrect = null
+        clearUndoState()
         showKeyboardPanel()
+
+        // Check if user copied something right before tapping the text box
+        captureCurrentClipboard(showQuickChip = true)
 
         keyboardView.enterLabel = when ((info?.imeOptions ?: 0) and EditorInfo.IME_MASK_ACTION) {
             EditorInfo.IME_ACTION_SEARCH -> "Tìm"
@@ -249,7 +454,14 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
             else -> ""
         }
 
-        keyboardView.page = KeyboardPage.LETTERS
+        val inputClass = (info?.inputType ?: 0) and InputType.TYPE_MASK_CLASS
+        keyboardView.page = when (inputClass) {
+            InputType.TYPE_CLASS_NUMBER,
+            InputType.TYPE_CLASS_PHONE,
+            InputType.TYPE_CLASS_DATETIME -> KeyboardPage.NUMPAD
+            else -> KeyboardPage.LETTERS
+        }
+
         updateAutoCap()
         keyboardView.refreshLayout()
         applyTheme()
@@ -259,9 +471,13 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
         val dp = resources.displayMetrics.density
         val palette = ThemeRegistry.resolve(prefs)
         rootContainer.setBackgroundColor(palette.background)
-        topBarHost.setBackgroundColor(palette.toolbarBg)
+        topBarContainer.setBackgroundColor(palette.toolbarBg)
         keyboardView.palette = palette
 
+        menuToggleBtn.setColorFilter(
+            if (menuForcedOpen) palette.accentBg else palette.keyText,
+            PorterDuff.Mode.SRC_IN
+        )
         toolbarIcons.forEach { iv ->
             iv.setColorFilter(palette.keyText, PorterDuff.Mode.SRC_IN)
         }
@@ -272,16 +488,22 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
             cornerRadius = 13f * dp
             setStroke((1 * dp).toInt(), palette.keyBorder)
         }
-        suggestionBtns.forEach { tv ->
-            tv.setTextColor(palette.keyText)
+        suggestionDividers.forEach { div ->
+            div.setBackgroundColor(palette.keyBorder)
         }
+        // Style Quick Clipboard Chip
+        (quickClipRow.getChildAt(0) as? LinearLayout)?.background = GradientDrawable().apply {
+            setColor(palette.keyBg)
+            cornerRadius = 17f * dp
+            setStroke((1.2f * dp).toInt(), palette.accentBg)
+        }
+        quickClipIcon.setColorFilter(palette.accentBg, PorterDuff.Mode.SRC_IN)
+        quickClipLabel.setTextColor(palette.keyText)
+        quickClipDismiss.setTextColor(palette.hintText)
+
         updateTopBarState()
     }
 
-    /**
-     * Reads the last up to 3 words before the cursor directly from InputConnection.
-     * Ensures chain prediction works seamlessly even when the user taps suggestions repeatedly!
-     */
     private fun extractTrailingContext(): Triple<String, String, String> {
         val before = currentInputConnection?.getTextBeforeCursor(80, 0)?.toString() ?: return Triple("", "", "")
         if (before.isEmpty()) return Triple("", "", "")
@@ -300,7 +522,6 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
                     cur.clear()
                     if (words.size >= 3) break
                 }
-                // Stop context chain at sentence boundary
                 if (c == '.' || c == '!' || c == '?' || c == '\n') break
             }
         }
@@ -309,12 +530,10 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
         }
 
         return if (endsWithSpace) {
-            // Current word is empty; prev1 = words[0], prev2 = words[1]
             val p1 = words.getOrElse(0) { "" }
             val p2 = words.getOrElse(1) { "" }
             Triple(p2, p1, "")
         } else {
-            // Current word being typed = words[0]; prev1 = words[1], prev2 = words[2]
             val current = words.getOrElse(0) { "" }
             val p1 = words.getOrElse(1) { "" }
             val p2 = words.getOrElse(2) { "" }
@@ -322,63 +541,135 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
         }
     }
 
-    private fun getContextWordsBeforeCurrent(replacingCurrent: Boolean): Pair<String, String> {
-        val (p2, p1, _) = extractTrailingContext()
-        return p2 to p1
-    }
-
+    /**
+     * Async prediction dispatch: reads context cleanly, computes fuzzy/dictionary matches
+     * on background executor so typing latency stays 0ms with ZERO dropped keys!
+     */
     private fun updateTopBarState() {
-        if (!prefs.showSuggestions || activePanel != PanelMode.KEYBOARD) {
+        val palette = ThemeRegistry.resolve(prefs)
+        menuToggleBtn.setColorFilter(
+            if (menuForcedOpen) palette.accentBg else palette.keyText,
+            PorterDuff.Mode.SRC_IN
+        )
+
+        if (menuForcedOpen || activePanel != PanelMode.KEYBOARD) {
+            pendingAutoCorrect = null
             showToolbar()
+            return
+        }
+
+        // On Numpad (e.g. OTP entry), still show Quick Clipboard Chip if available!
+        if (keyboardView.page == KeyboardPage.NUMPAD) {
+            pendingAutoCorrect = null
+            if (hasActiveQuickClip()) showQuickClipChip() else showToolbar()
             return
         }
 
         val (prev2, prev1, currentWord) = extractTrailingContext()
 
-        // 1. User is typing a word -> prefix completion boosted by learned context
-        if (currentWord.isNotEmpty()) {
-            val suggestions = predictor.suggest(currentWord, prev2 = prev2, prev1 = prev1, limit = 3)
-            if (suggestions.isNotEmpty()) {
-                showSuggestions(suggestions, replaceCurrent = true)
-                return
-            }
+        // If user hasn't started typing a word and has a fresh copied text/image -> show 1-tap Quick-Paste Chip!
+        if (currentWord.isEmpty() && hasActiveQuickClip()) {
+            pendingAutoCorrect = null
+            showQuickClipChip()
+            return
         }
 
-        // 2. Right after a Space -> chain next-word prediction (e.g. "lên " -> "hải" -> "thần" -> "đi")
-        if (currentWord.isEmpty() && prev1.isNotEmpty()) {
-            val nextWords = predictor.suggestNext(prev2 = prev2, prev1 = prev1, limit = 3)
-            if (nextWords.isNotEmpty()) {
-                showSuggestions(nextWords, replaceCurrent = false)
-                return
-            }
+        if (!prefs.showSuggestions) {
+            pendingAutoCorrect = null
+            showToolbar()
+            return
         }
 
-        showToolbar()
+        val gen = suggestGen.incrementAndGet()
+        suggestExecutor.execute {
+            val res: SuggestionResult
+            val replaceMode: Boolean
+            if (currentWord.isNotEmpty()) {
+                res = predictor.suggestWithAutocorrect(currentWord, prev2 = prev2, prev1 = prev1)
+                replaceMode = true
+            } else if (prev1.isNotEmpty()) {
+                res = predictor.suggestNext(prev2 = prev2, prev1 = prev1, limit = 3)
+                replaceMode = false
+            } else {
+                res = SuggestionResult(emptyList())
+                replaceMode = false
+            }
+
+            mainHandler.post {
+                if (gen != suggestGen.get() || menuForcedOpen || activePanel != PanelMode.KEYBOARD) return@post
+                pendingAutoCorrect = if (replaceMode) res.autoCorrectWord else null
+                if (res.slots.isNotEmpty()) {
+                    showSuggestions(res, replaceCurrent = replaceMode, palette = ThemeRegistry.resolve(prefs))
+                } else {
+                    showToolbar()
+                }
+            }
+        }
     }
 
     private fun showToolbar() {
-        if (toolbarRow.visibility != View.VISIBLE) toolbarRow.visibility = View.VISIBLE
-        if (suggestionRow.visibility != View.GONE) suggestionRow.visibility = View.GONE
+        toolbarRow.visibility = View.VISIBLE
+        suggestionRow.visibility = View.GONE
+        quickClipRow.visibility = View.GONE
     }
 
-    private fun showSuggestions(words: List<String>, replaceCurrent: Boolean) {
+    private fun showQuickClipChip() {
+        val item = quickClipItem ?: run { showToolbar(); return }
+        if (item.isImage) {
+            quickClipIcon.setImageResource(R.drawable.ic_image)
+            quickClipLabel.text = "Dán ảnh vừa sao chép"
+        } else {
+            quickClipIcon.setImageResource(R.drawable.ic_clipboard)
+            quickClipLabel.text = item.text.replace('\n', ' ')
+        }
+        toolbarRow.visibility = View.GONE
+        suggestionRow.visibility = View.GONE
+        quickClipRow.visibility = View.VISIBLE
+    }
+
+    private fun showSuggestions(res: SuggestionResult, replaceCurrent: Boolean, palette: ThemePalette) {
+        val dp = resources.displayMetrics.density
         suggestionReplaceMode = replaceCurrent
+
         for (i in 0 until 3) {
             val btn = suggestionBtns[i]
-            if (i < words.size) {
-                btn.text = words[i]
+            if (i < res.slots.size) {
+                btn.text = res.slots[i]
                 btn.visibility = View.VISIBLE
+                val isHighlighted = (i == res.highlightIndex)
+                if (isHighlighted) {
+                    btn.setTypeface(null, Typeface.BOLD)
+                    btn.setTextColor(palette.keyText)
+                    btn.background = GradientDrawable().apply {
+                        setColor(palette.keyBg)
+                        cornerRadius = 10f * dp
+                        setStroke((1.5f * dp).toInt(), palette.accentBg)
+                    }
+                } else {
+                    btn.setTypeface(null, Typeface.NORMAL)
+                    btn.setTextColor(if (res.highlightIndex >= 0 && i == 0) palette.hintText else palette.keyText)
+                    btn.background = null
+                }
             } else {
                 btn.text = ""
                 btn.visibility = View.INVISIBLE
+                btn.background = null
             }
         }
-        if (toolbarRow.visibility != View.GONE) toolbarRow.visibility = View.GONE
-        if (suggestionRow.visibility != View.VISIBLE) suggestionRow.visibility = View.VISIBLE
+        for (i in suggestionDividers.indices) {
+            suggestionDividers[i].visibility = if (i + 1 < res.slots.size && res.highlightIndex < 0) View.VISIBLE else View.INVISIBLE
+        }
+        toolbarRow.visibility = View.GONE
+        quickClipRow.visibility = View.GONE
+        suggestionRow.visibility = View.VISIBLE
     }
 
     private fun togglePanel(target: PanelMode) {
+        keyboardView.dismissKeyPopup()
         activePanel = if (activePanel == target) PanelMode.KEYBOARD else target
+        if (activePanel == PanelMode.KEYBOARD) {
+            menuForcedOpen = false
+        }
         when (activePanel) {
             PanelMode.KEYBOARD -> showKeyboardPanel()
             PanelMode.EMOJI -> renderEmojiPanel()
@@ -396,28 +687,80 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
     private fun renderTextEditPanel() {
         val dp = resources.displayMetrics.density
         val palette = ThemeRegistry.resolve(prefs)
-        val panelHeight = (225 * dp).toInt()
+        val panelHeight = (242 * dp).toInt()
 
-        val container = LinearLayout(this).apply {
+        val outer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(palette.background)
-            setPadding((10 * dp).toInt(), (8 * dp).toInt(), (10 * dp).toInt(), (10 * dp).toInt())
+            setPadding((10 * dp).toInt(), (6 * dp).toInt(), (10 * dp).toInt(), (10 * dp).toInt())
             layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, panelHeight)
         }
 
-        fun makeActionBtn(label: String, highlighted: Boolean = false, onClick: () -> Unit): TextView {
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (30 * dp).toInt()).apply {
+                bottomMargin = (6 * dp).toInt()
+            }
+        }
+        header.addView(TextView(this).apply {
+            text = "Chỉnh sửa văn bản"
+            setTextColor(palette.hintText)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            setTypeface(null, Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        header.addView(TextView(this).apply {
+            text = "ABC"
+            setTextColor(palette.accentText)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            setTypeface(null, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                setColor(palette.accentBg)
+                cornerRadius = 14f * dp
+            }
+            setPadding((14 * dp).toInt(), (4 * dp).toInt(), (14 * dp).toInt(), (4 * dp).toInt())
+            setOnClickListener {
+                onFeedback()
+                selectModeActive = false
+                togglePanel(PanelMode.KEYBOARD)
+            }
+        })
+        outer.addView(header)
+
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        }
+
+        fun padBtn(label: String, textSp: Float = 16f, highlighted: Boolean = false, subtle: Boolean = false, onClick: () -> Unit): TextView {
             return TextView(this).apply {
                 text = label
+                maxLines = 1
                 gravity = Gravity.CENTER
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-                setTextColor(if (highlighted) palette.accentText else palette.keyText)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, textSp)
+                if (highlighted) setTypeface(null, Typeface.BOLD)
+                setTextColor(
+                    when {
+                        highlighted -> palette.accentText
+                        subtle -> palette.hintText
+                        else -> palette.keyText
+                    }
+                )
                 background = GradientDrawable().apply {
-                    setColor(if (highlighted) palette.accentBg else palette.keyBg)
-                    cornerRadius = 8f * dp
+                    setColor(
+                        when {
+                            highlighted -> palette.accentBg
+                            subtle -> palette.specialKeyBg
+                            else -> palette.keyBg
+                        }
+                    )
+                    cornerRadius = 10f * dp
                     setStroke((1 * dp).toInt(), palette.keyBorder)
                 }
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
-                    setMargins((4 * dp).toInt(), (4 * dp).toInt(), (4 * dp).toInt(), (4 * dp).toInt())
+                    setMargins((3.5f * dp).toInt(), (3.5f * dp).toInt(), (3.5f * dp).toInt(), (3.5f * dp).toInt())
                 }
                 setOnClickListener {
                     onFeedback()
@@ -426,57 +769,92 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
             }
         }
 
-        val row1 = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        val dpadCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.45f).apply {
+                marginEnd = (6 * dp).toInt()
+            }
         }
-        row1.addView(makeActionBtn("Chọn hết") {
-            currentInputConnection?.performContextMenuAction(android.R.id.selectAll)
-        })
-        row1.addView(makeActionBtn("Cắt") {
-            currentInputConnection?.performContextMenuAction(android.R.id.cut)
-        })
-        row1.addView(makeActionBtn("Sao chép") {
-            currentInputConnection?.performContextMenuAction(android.R.id.copy)
-        })
-        row1.addView(makeActionBtn("Dán") {
-            currentInputConnection?.performContextMenuAction(android.R.id.paste)
-        })
-        row1.addView(makeActionBtn("Hoàn tác") {
-            currentInputConnection?.performContextMenuAction(android.R.id.undo)
-        })
 
-        val row2 = LinearLayout(this).apply {
+        val dRow1 = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
         }
-        row2.addView(makeActionBtn("Đầu dòng") { sendNavigationKey(KeyEvent.KEYCODE_MOVE_HOME) })
-        row2.addView(makeActionBtn("▲ Lên") { sendNavigationKey(KeyEvent.KEYCODE_DPAD_UP) })
-        row2.addView(makeActionBtn("Cuối dòng") { sendNavigationKey(KeyEvent.KEYCODE_MOVE_END) })
-        row2.addView(makeActionBtn(if (selectModeActive) "Đang chọn" else "Chọn chữ", highlighted = selectModeActive) {
+        dRow1.addView(padBtn("⇤", 16f, subtle = true) { sendNavigationKey(KeyEvent.KEYCODE_MOVE_HOME) })
+        dRow1.addView(padBtn("▲", 15f) { sendNavigationKey(KeyEvent.KEYCODE_DPAD_UP) })
+        dRow1.addView(padBtn("⇥", 16f, subtle = true) { sendNavigationKey(KeyEvent.KEYCODE_MOVE_END) })
+
+        val dRow2 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        }
+        dRow2.addView(padBtn("◀", 15f) { sendNavigationKey(KeyEvent.KEYCODE_DPAD_LEFT) })
+        dRow2.addView(padBtn("Chọn", 13.5f, highlighted = selectModeActive) {
             selectModeActive = !selectModeActive
             renderTextEditPanel()
         })
+        dRow2.addView(padBtn("▶", 15f) { sendNavigationKey(KeyEvent.KEYCODE_DPAD_RIGHT) })
 
-        val row3 = LinearLayout(this).apply {
+        val dRow3 = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
         }
-        row3.addView(makeActionBtn("◀ Trái") { sendNavigationKey(KeyEvent.KEYCODE_DPAD_LEFT) })
-        row3.addView(makeActionBtn("▼ Xuống") { sendNavigationKey(KeyEvent.KEYCODE_DPAD_DOWN) })
-        row3.addView(makeActionBtn("Phải ▶") { sendNavigationKey(KeyEvent.KEYCODE_DPAD_RIGHT) })
-        row3.addView(makeActionBtn("Xóa") { onBackspace() })
-        row3.addView(makeActionBtn("ABC", highlighted = true) {
-            selectModeActive = false
-            togglePanel(PanelMode.KEYBOARD)
+        dRow3.addView(padBtn("↩", 16f, subtle = true) {
+            currentInputConnection?.performContextMenuAction(android.R.id.undo)
+        })
+        dRow3.addView(padBtn("▼", 15f) { sendNavigationKey(KeyEvent.KEYCODE_DPAD_DOWN) })
+        dRow3.addView(padBtn("⌫", 16f, subtle = true) { onBackspace() })
+
+        dpadCol.addView(dRow1)
+        dpadCol.addView(dRow2)
+        dpadCol.addView(dRow3)
+
+        val actionsCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+        }
+
+        fun sideActionBtn(label: String, onClick: () -> Unit): TextView {
+            return TextView(this).apply {
+                text = label
+                maxLines = 1
+                gravity = Gravity.CENTER
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+                setTextColor(palette.keyText)
+                background = GradientDrawable().apply {
+                    setColor(palette.specialKeyBg)
+                    cornerRadius = 10f * dp
+                    setStroke((1 * dp).toInt(), palette.keyBorder)
+                }
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f).apply {
+                    setMargins((2 * dp).toInt(), (3.5f * dp).toInt(), (2 * dp).toInt(), (3.5f * dp).toInt())
+                }
+                setOnClickListener {
+                    onFeedback()
+                    onClick()
+                }
+            }
+        }
+
+        actionsCol.addView(sideActionBtn("Chọn tất cả") {
+            currentInputConnection?.performContextMenuAction(android.R.id.selectAll)
+        })
+        actionsCol.addView(sideActionBtn("Sao chép") {
+            currentInputConnection?.performContextMenuAction(android.R.id.copy)
+        })
+        actionsCol.addView(sideActionBtn("Cắt") {
+            currentInputConnection?.performContextMenuAction(android.R.id.cut)
+        })
+        actionsCol.addView(sideActionBtn("Dán") {
+            currentInputConnection?.performContextMenuAction(android.R.id.paste)
         })
 
-        container.addView(row1)
-        container.addView(row2)
-        container.addView(row3)
+        body.addView(dpadCol)
+        body.addView(actionsCol)
+        outer.addView(body)
 
         panelHost.removeAllViews()
-        panelHost.addView(container)
+        panelHost.addView(outer)
     }
 
     private fun sendNavigationKey(keyCode: Int) {
@@ -490,7 +868,7 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
     private fun renderEmojiPanel() {
         val dp = resources.displayMetrics.density
         val palette = ThemeRegistry.resolve(prefs)
-        val panelHeight = (230 * dp).toInt()
+        val panelHeight = (252 * dp).toInt()
 
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -498,20 +876,40 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
             layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, panelHeight)
         }
 
-        val tabRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
+        val tabScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
             setBackgroundColor(palette.toolbarBg)
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (38 * dp).toInt())
         }
 
+        val tabRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding((4 * dp).toInt(), 0, (4 * dp).toInt(), 0)
+        }
+
         KeyboardLayouts.emojiCategories.forEachIndexed { idx, (title, _) ->
+            val selected = idx == selectedEmojiCategory
             val tab = TextView(this).apply {
                 text = title
                 gravity = Gravity.CENTER
-                setTextColor(if (idx == selectedEmojiCategory) palette.accentBg else palette.hintText)
+                maxLines = 1
+                setTextColor(if (selected) palette.accentText else palette.hintText)
+                if (selected) setTypeface(null, Typeface.BOLD)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-                setBackgroundColor(if (idx == selectedEmojiCategory) palette.keyBg else palette.toolbarBg)
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+                background = if (selected) {
+                    GradientDrawable().apply {
+                        setColor(palette.accentBg)
+                        cornerRadius = 14f * dp
+                    }
+                } else null
+                setPadding((11 * dp).toInt(), (5 * dp).toInt(), (11 * dp).toInt(), (5 * dp).toInt())
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    marginEnd = (4 * dp).toInt()
+                }
                 setOnClickListener {
                     selectedEmojiCategory = idx
                     renderEmojiPanel()
@@ -519,17 +917,7 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
             }
             tabRow.addView(tab)
         }
-
-        val backBtn = TextView(this).apply {
-            text = "ABC"
-            setTextColor(palette.accentBg)
-            setTypeface(null, Typeface.BOLD)
-            gravity = Gravity.CENTER
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            layoutParams = LinearLayout.LayoutParams((52 * dp).toInt(), ViewGroup.LayoutParams.MATCH_PARENT)
-            setOnClickListener { togglePanel(PanelMode.KEYBOARD) }
-        }
-        tabRow.addView(backBtn)
+        tabScroll.addView(tabRow)
 
         val scroll = ScrollView(this).apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
@@ -537,7 +925,7 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
 
         val grid = GridLayout(this).apply {
             columnCount = 8
-            setPadding((6 * dp).toInt(), (6 * dp).toInt(), (6 * dp).toInt(), (6 * dp).toInt())
+            setPadding((4 * dp).toInt(), (4 * dp).toInt(), (4 * dp).toInt(), (4 * dp).toInt())
         }
 
         val emojis = KeyboardLayouts.emojiCategories[selectedEmojiCategory].second
@@ -545,7 +933,7 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
             val cell = TextView(this).apply {
                 text = emoji
                 gravity = Gravity.CENTER
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 23f)
                 layoutParams = GridLayout.LayoutParams().apply {
                     width = 0
                     height = (42 * dp).toInt()
@@ -558,10 +946,56 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
             }
             grid.addView(cell)
         }
-
         scroll.addView(grid)
-        container.addView(tabRow)
+
+        val bottomBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(palette.toolbarBg)
+            setPadding((8 * dp).toInt(), (4 * dp).toInt(), (8 * dp).toInt(), (6 * dp).toInt())
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (42 * dp).toInt())
+        }
+
+        bottomBar.addView(TextView(this).apply {
+            text = "ABC"
+            setTextColor(palette.accentText)
+            setTypeface(null, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            background = GradientDrawable().apply {
+                setColor(palette.accentBg)
+                cornerRadius = 16f * dp
+            }
+            layoutParams = LinearLayout.LayoutParams((62 * dp).toInt(), (32 * dp).toInt())
+            setOnClickListener {
+                onFeedback()
+                togglePanel(PanelMode.KEYBOARD)
+            }
+        })
+
+        bottomBar.addView(View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
+        })
+
+        bottomBar.addView(TextView(this).apply {
+            text = "⌫"
+            setTextColor(palette.keyText)
+            gravity = Gravity.CENTER
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+            background = GradientDrawable().apply {
+                setColor(palette.keyBg)
+                cornerRadius = 16f * dp
+            }
+            layoutParams = LinearLayout.LayoutParams((56 * dp).toInt(), (32 * dp).toInt())
+            setOnClickListener {
+                onFeedback()
+                onBackspace()
+            }
+        })
+
+        container.addView(tabScroll)
         container.addView(scroll)
+        container.addView(bottomBar)
 
         panelHost.removeAllViews()
         panelHost.addView(container)
@@ -645,14 +1079,14 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
                 }
 
                 row.addView(TextView(this).apply {
-                    text = clip.text
+                    text = if (clip.isImage) "[Ảnh] Dán hình ảnh đã sao chép" else clip.text
                     maxLines = 2
                     ellipsize = TextUtils.TruncateAt.END
                     setTextColor(palette.keyText)
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
                     layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                     setOnClickListener {
-                        currentInputConnection?.commitText(clip.text, 1)
+                        pasteClipItem(clip)
                         onFeedback()
                         togglePanel(PanelMode.KEYBOARD)
                     }
@@ -664,7 +1098,7 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
                     setPadding((10 * dp).toInt(), (4 * dp).toInt(), (4 * dp).toInt(), (4 * dp).toInt())
                     setOnClickListener {
-                        clipboardStore.togglePin(clip.text)
+                        clipboardStore.togglePin(clip.key)
                         renderClipboardPanel()
                     }
                 })
@@ -694,10 +1128,15 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
     private fun replaceCurrentWord(replacement: String) {
         val ic = currentInputConnection ?: return
         val current = getCurrentWordBeforeCursor()
-        if (current.isNotEmpty()) {
-            ic.deleteSurroundingText(current.length, 0)
+        ic.beginBatchEdit()
+        try {
+            if (current.isNotEmpty()) {
+                ic.deleteSurroundingText(current.length, 0)
+            }
+            ic.commitText(replacement, 1)
+        } finally {
+            ic.endBatchEdit()
         }
-        ic.commitText(replacement, 1)
     }
 
     private fun updateAutoCap() {
@@ -713,17 +1152,41 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
         }
     }
 
+    /**
+     * ZERO-DROP FAST TYPING:
+     * - When no Vietnamese diacritic transformation happens (transformed == currentWord + ch),
+     *   commits the single char directly with NO deleteSurroundingText race!
+     * - When a transformation DOES happen, wraps delete + commit atomically inside beginBatchEdit/endBatchEdit!
+     */
     override fun onKeyChar(text: String) {
         val ic = currentInputConnection ?: return
-        if (text.length == 1 && prefs.vietnameseMode != VietnameseMode.OFF) {
+        menuForcedOpen = false
+        clearUndoState()
+
+        if (text.length == 1 && prefs.vietnameseMode != VietnameseMode.OFF && keyboardView.page == KeyboardPage.LETTERS) {
             val ch = text[0]
-            val currentWord = getCurrentWordBeforeCursor()
-            if (currentWord.isNotEmpty() && (ch.isLetter() || (prefs.vietnameseMode == VietnameseMode.VNI && ch.isDigit()))) {
-                val transformed = VietnameseEngine.processChar(currentWord, ch, prefs.vietnameseMode)
-                ic.deleteSurroundingText(currentWord.length, 0)
-                ic.commitText(transformed, 1)
-                updateTopBarState()
-                return
+            val lower = ch.lowercaseChar()
+            val isPossibleModifier = when (prefs.vietnameseMode) {
+                VietnameseMode.TELEX -> lower in "sfrxzaeowd" || lower == 'j'
+                VietnameseMode.VNI -> lower in "0123456789"
+                VietnameseMode.OFF -> false
+            }
+            if (isPossibleModifier) {
+                val currentWord = getCurrentWordBeforeCursor()
+                if (currentWord.isNotEmpty()) {
+                    val transformed = VietnameseEngine.processChar(currentWord, ch, prefs.vietnameseMode)
+                    if (transformed != currentWord + ch) {
+                        ic.beginBatchEdit()
+                        try {
+                            ic.deleteSurroundingText(currentWord.length, 0)
+                            ic.commitText(transformed, 1)
+                        } finally {
+                            ic.endBatchEdit()
+                        }
+                        updateTopBarState()
+                        return
+                    }
+                }
             }
         }
 
@@ -743,6 +1206,28 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
 
     override fun onBackspace() {
         val ic = currentInputConnection ?: return
+        menuForcedOpen = false
+
+        val undoRaw = lastAutoRaw
+        val undoCommitted = lastAutoCommitted
+        if (undoRaw != null && undoCommitted != null) {
+            val checkLen = undoCommitted.length + 1
+            val before = ic.getTextBeforeCursor(checkLen, 0)?.toString() ?: ""
+            if (before == "$undoCommitted ") {
+                ic.beginBatchEdit()
+                try {
+                    ic.deleteSurroundingText(checkLen, 0)
+                    ic.commitText(undoRaw, 1)
+                } finally {
+                    ic.endBatchEdit()
+                }
+                clearUndoState()
+                updateTopBarState()
+                return
+            }
+            clearUndoState()
+        }
+
         val selected = ic.getSelectedText(0)
         if (!TextUtils.isEmpty(selected)) {
             ic.commitText("", 1)
@@ -755,6 +1240,8 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
 
     override fun onDeleteWord() {
         val ic = currentInputConnection ?: return
+        menuForcedOpen = false
+        clearUndoState()
         val before = ic.getTextBeforeCursor(50, 0)?.toString() ?: return
         if (before.isEmpty()) return
         var count = 0
@@ -775,7 +1262,29 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
 
     override fun onSpace() {
         val ic = currentInputConnection ?: return
+        menuForcedOpen = false
         val (prev2, prev1, currentWord) = extractTrailingContext()
+
+        val autoTarget = pendingAutoCorrect
+        if (prefs.autoCorrectEnabled && autoTarget != null && currentWord.isNotEmpty() && autoTarget != currentWord) {
+            ic.beginBatchEdit()
+            try {
+                ic.deleteSurroundingText(currentWord.length, 0)
+                ic.commitText("$autoTarget ", 1)
+            } finally {
+                ic.endBatchEdit()
+            }
+            lastAutoRaw = currentWord
+            lastAutoCommitted = autoTarget
+            pendingAutoCorrect = null
+            predictor.learnSequence(prev2, prev1, autoTarget)
+            lastSpaceTime = System.currentTimeMillis()
+            updateAutoCap()
+            updateTopBarState()
+            return
+        }
+
+        clearUndoState()
         if (currentWord.isNotEmpty()) {
             predictor.learnSequence(prev2, prev1, currentWord)
         }
@@ -784,8 +1293,13 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
         if (prefs.doubleSpacePeriod && now - lastSpaceTime < 320L) {
             val before = ic.getTextBeforeCursor(2, 0)?.toString() ?: ""
             if (before.length == 2 && before[1] == ' ' && before[0].isLetterOrDigit()) {
-                ic.deleteSurroundingText(1, 0)
-                ic.commitText(". ", 1)
+                ic.beginBatchEdit()
+                try {
+                    ic.deleteSurroundingText(1, 0)
+                    ic.commitText(". ", 1)
+                } finally {
+                    ic.endBatchEdit()
+                }
                 lastSpaceTime = 0L
                 updateAutoCap()
                 updateTopBarState()
@@ -801,6 +1315,8 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
 
     override fun onEnter() {
         val ic = currentInputConnection ?: return
+        menuForcedOpen = false
+        clearUndoState()
         val (prev2, prev1, currentWord) = extractTrailingContext()
         if (currentWord.isNotEmpty()) {
             predictor.learnSequence(prev2, prev1, currentWord)

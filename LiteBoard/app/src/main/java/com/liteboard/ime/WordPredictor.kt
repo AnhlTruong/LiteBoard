@@ -5,33 +5,34 @@ import java.io.BufferedReader
 import java.io.File
 import java.io.InputStreamReader
 import java.util.concurrent.ConcurrentHashMap
+import java.util.zip.GZIPInputStream
 import kotlin.concurrent.thread
 
-/**
- * 5,200+ Word Offline Dictionary + On-Device Adaptive N-gram (Bigram & Trigram) Learning Engine.
- *
- * Example: When the user types "lên hải thần đi" repeatedly:
- * - Learns unigrams: lên, hải, thần, đi
- * - Learns bigrams: "lên" -> "hải", "hải" -> "thần", "thần" -> "đi"
- * - Learns trigrams: "lên hải" -> "thần", "hải thần" -> "đi"
- * Next time the user types "lên ", it suggests "hải" -> then "thần" -> then "đi" automatically!
- */
+data class SuggestionResult(
+    val slots: List<String>,
+    val autoCorrectWord: String? = null,
+    val highlightIndex: Int = -1
+)
+
 class WordPredictor(context: Context, private val prefs: Prefs) {
 
     private val appContext = context.applicationContext
     private val lmFile = File(appContext.filesDir, "user_lm_v1.txt")
 
-    // Fast O(1) prefix buckets for 5,200+ base dictionary words
     private val prefixBuckets = ConcurrentHashMap<Char, List<String>>()
+    private val dictSet = ConcurrentHashMap.newKeySet<String>()
+    private val wordsByLength = ConcurrentHashMap<Int, List<String>>()
+    private val highFreqByLength = ConcurrentHashMap<Int, List<String>>()
+    private val staticBigrams = ConcurrentHashMap<String, List<String>>()
+    private val staticTrigrams = ConcurrentHashMap<String, List<String>>()
+    private val staticBigramSet = ConcurrentHashMap.newKeySet<String>()
 
-    // Adaptive on-device language model
     private val unigrams = HashMap<String, Int>()
     private val bigrams = HashMap<String, HashMap<String, Int>>()
     private val trigrams = HashMap<String, HashMap<String, Int>>()
     private val lock = Any()
     private var pendingWrites = 0
 
-    // Built-in Vietnamese & English common next-word suggestions (fallback when user hasn't trained)
     private val builtinBigrams: Map<String, List<String>> = mapOf(
         "cảm" to listOf("ơn", "giác", "thấy"),
         "xin" to listOf("chào", "lỗi", "phép"),
@@ -96,6 +97,9 @@ class WordPredictor(context: Context, private val prefs: Prefs) {
         "trực" to listOf("tuyến", "tiếp", "nhật"),
         "tiếng" to listOf("Việt", "Anh", "Trung"),
         "Việt" to listOf("Nam", "hóa", "ngữ"),
+        "the" to listOf("invoice", "report", "file"),
+        "please" to listOf("send", "check", "update"),
+        "send" to listOf("the", "me", "file"),
         "thank" to listOf("you", "god", "goodness"),
         "good" to listOf("morning", "night", "luck"),
         "see" to listOf("you", "ya", "soon"),
@@ -104,30 +108,94 @@ class WordPredictor(context: Context, private val prefs: Prefs) {
 
     init {
         thread(start = true, isDaemon = true, name = "LiteBoardDictInit") {
-            loadRawDictionary()
+            loadCompressedDictionary()
+            loadCompressedPhrases()
             loadUserModel()
         }
     }
 
-    private fun loadRawDictionary() {
+    /**
+     * Streams the GZIP-compressed ~18,000+ word dictionary off-thread in ~30ms!
+     */
+    private fun loadCompressedDictionary() {
         try {
             val grouped = HashMap<Char, MutableList<String>>()
-            appContext.resources.openRawResource(R.raw.vi_dict).use { stream ->
-                BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).useLines { lines ->
-                    lines.forEach { line ->
-                        line.split(' ').forEach { token ->
-                            val w = token.trim()
-                            if (w.length >= 2) {
-                                val key = w[0].lowercaseChar()
-                                grouped.getOrPut(key) { mutableListOf() }.add(w)
+            val byLen = HashMap<Int, MutableList<String>>()
+            val hiByLen = HashMap<Int, MutableList<String>>()
+            var wordRank = 0
+
+            appContext.resources.openRawResource(R.raw.vi_dict).use { rawStream ->
+                GZIPInputStream(rawStream).use { gzStream ->
+                    BufferedReader(InputStreamReader(gzStream, Charsets.UTF_8)).useLines { lines ->
+                        lines.forEach { line ->
+                            line.split(' ').forEach { token ->
+                                val w = token.trim()
+                                if (w.length >= 2) {
+                                    val lower = w.lowercase()
+                                    if (dictSet.add(lower)) {
+                                        grouped.getOrPut(lower[0]) { mutableListOf() }.add(w)
+                                        byLen.getOrPut(w.length) { mutableListOf() }.add(w)
+                                        if (wordRank < 1400) {
+                                            hiByLen.getOrPut(w.length) { mutableListOf() }.add(w)
+                                        }
+                                        wordRank++
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
-            grouped.forEach { (k, v) -> prefixBuckets[k] = v.distinct() }
+            grouped.forEach { (k, v) -> prefixBuckets[k] = v }
+            byLen.forEach { (k, v) -> wordsByLength[k] = v }
+            hiByLen.forEach { (k, v) -> highFreqByLength[k] = v }
         } catch (_: Exception) {
-            // Safe fallback
+        }
+    }
+
+    /**
+     * Streams the GZIP-compressed 11,300+ Vietnamese & English phrase corpus off-thread
+     * into O(1) static Bigram & Trigram lookup tables for next-word prediction and
+     * SmartCorrect missed-space splitting.
+     */
+    private fun loadCompressedPhrases() {
+        try {
+            val biTemp = HashMap<String, LinkedHashSet<String>>()
+            val triTemp = HashMap<String, LinkedHashSet<String>>()
+
+            appContext.resources.openRawResource(R.raw.vi_phrases).use { rawStream ->
+                GZIPInputStream(rawStream).use { gzStream ->
+                    BufferedReader(InputStreamReader(gzStream, Charsets.UTF_8)).useLines { lines ->
+                        lines.forEach { rawLine ->
+                            val clean = rawLine.trim()
+                            if (clean.isEmpty()) return@forEach
+                            val toks = clean.split(' ')
+                            if (toks.size < 2) return@forEach
+                            for (i in 0 until toks.size) {
+                                val tLower = toks[i].lowercase()
+                                if (tLower.length >= 2) dictSet.add(tLower)
+                            }
+                            for (i in 0 until toks.size - 1) {
+                                val w1 = toks[i].lowercase()
+                                val w2 = toks[i + 1]
+                                val w2Lower = w2.lowercase()
+                                staticBigramSet.add("$w1 $w2Lower")
+                                val set = biTemp.getOrPut(w1) { LinkedHashSet() }
+                                if (set.size < 10) set.add(w2)
+                            }
+                            for (i in 0 until toks.size - 2) {
+                                val key = "${toks[i].lowercase()} ${toks[i + 1].lowercase()}"
+                                val w3 = toks[i + 2]
+                                val set = triTemp.getOrPut(key) { LinkedHashSet() }
+                                if (set.size < 6) set.add(w3)
+                            }
+                        }
+                    }
+                }
+            }
+            biTemp.forEach { (k, v) -> staticBigrams[k] = v.toList() }
+            triTemp.forEach { (k, v) -> staticTrigrams[k] = v.toList() }
+        } catch (_: Exception) {
         }
     }
 
@@ -151,7 +219,6 @@ class WordPredictor(context: Context, private val prefs: Prefs) {
                 }
             }
         } catch (_: Exception) {
-            // Ignore malformed lines
         }
     }
 
@@ -175,16 +242,25 @@ class WordPredictor(context: Context, private val prefs: Prefs) {
             try {
                 lmFile.writeText(payload, Charsets.UTF_8)
             } catch (_: Exception) {
-                // Ignore IO error
             }
         }
     }
 
-    /**
-     * Learns word frequency + bigram (prev1 -> word) + trigram ("prev2 prev1" -> word).
-     */
     fun learnSequence(prev2: String, prev1: String, word: String) {
         if (!prefs.smartLearningEnabled) return
+        val tokens = word.trim().split(' ').filter { it.isNotBlank() }
+        if (tokens.isEmpty()) return
+
+        var curP2 = prev2
+        var curP1 = prev1
+        for (tok in tokens) {
+            learnSingleToken(curP2, curP1, tok)
+            curP2 = curP1
+            curP1 = tok
+        }
+    }
+
+    private fun learnSingleToken(prev2: String, prev1: String, word: String) {
         val w = sanitizeWord(word) ?: return
         val p1 = sanitizeWord(prev1)
         val p2 = sanitizeWord(prev2)
@@ -201,7 +277,6 @@ class WordPredictor(context: Context, private val prefs: Prefs) {
                     tMap[w] = (tMap[w] ?: 0) + 1
                 }
             }
-            // Keep memory footprint tiny (cap at 1,500 unigrams, 1,500 bigrams, 1,500 trigrams)
             if (unigrams.size > 1500) trimLowest(unigrams)
             if (bigrams.size > 1500) bigrams.remove(bigrams.keys.first())
             if (trigrams.size > 1500) trigrams.remove(trigrams.keys.first())
@@ -225,14 +300,26 @@ class WordPredictor(context: Context, private val prefs: Prefs) {
         persistUserModelAsync()
     }
 
-    /**
-     * Predicts the next word right after Space using:
-     * 1) Learned Trigrams ("prev2 prev1" -> next)  [highest priority — exact phrase recall!]
-     * 2) Learned Bigrams  ("prev1" -> next)
-     * 3) Built-in Vietnamese/English Bigrams
-     */
-    fun suggestNext(prev2: String, prev1: String, limit: Int = 3): List<String> {
-        val p1 = sanitizeWord(prev1) ?: return emptyList()
+    fun isKnownWord(word: String): Boolean {
+        val lower = word.lowercase()
+        if (dictSet.contains(lower)) return true
+        synchronized(lock) {
+            return (unigrams[lower] ?: 0) >= 2
+        }
+    }
+
+    private fun isKnownBigram(a: String, b: String): Boolean {
+        val la = a.lowercase()
+        val lb = b.lowercase()
+        if (staticBigramSet.contains("$la $lb")) return true
+        if (builtinBigrams[la]?.any { it.equals(lb, ignoreCase = true) } == true) return true
+        synchronized(lock) {
+            return (bigrams[la]?.get(lb) ?: 0) > 0
+        }
+    }
+
+    fun suggestNext(prev2: String, prev1: String, limit: Int = 3): SuggestionResult {
+        val p1 = sanitizeWord(prev1) ?: return SuggestionResult(emptyList())
         val p2 = sanitizeWord(prev2)
         val results = LinkedHashSet<String>()
 
@@ -252,72 +339,131 @@ class WordPredictor(context: Context, private val prefs: Prefs) {
             }
         }
 
-        if (results.size < limit) {
-            builtinBigrams[p1]?.forEach {
-                results.add(it)
-                if (results.size >= limit) return@forEach
+        if (results.size < limit && p2 != null) {
+            staticTrigrams["$p2 $p1"]?.forEach {
+                if (results.size < limit) results.add(it)
             }
         }
-        return results.take(limit)
+        if (results.size < limit) {
+            staticBigrams[p1]?.forEach {
+                if (results.size < limit) results.add(it)
+            }
+        }
+        if (results.size < limit) {
+            builtinBigrams[p1]?.forEach {
+                if (results.size < limit) results.add(it)
+            }
+        }
+        return SuggestionResult(results.take(limit))
     }
 
-    /**
-     * Suggests completions for the currently typed [prefix], prioritizing:
-     * 1) Context-matched learned Trigrams / Bigrams starting with [prefix]
-     * 2) User's frequently typed Unigrams starting with [prefix]
-     * 3) 5,200+ word offline dictionary starting with [prefix]
-     */
-    fun suggest(prefix: String, prev2: String = "", prev1: String = "", limit: Int = 3): List<String> {
-        if (prefix.isBlank()) return emptyList()
+    fun suggestWithAutocorrect(prefix: String, prev2: String = "", prev1: String = ""): SuggestionResult {
+        if (prefix.isBlank()) return SuggestionResult(emptyList())
         val lower = prefix.lowercase()
         val isCapitalized = prefix[0].isUpperCase()
         val p1 = sanitizeWord(prev1)
         val p2 = sanitizeWord(prev2)
-        val matches = LinkedHashSet<String>()
+        val prefixMatches = LinkedHashSet<String>()
 
         synchronized(lock) {
-            // 1. Contextual trigram/bigram boost while typing prefix
             if (p2 != null && p1 != null) {
                 trigrams["$p2 $p1"]?.entries
                     ?.asSequence()
                     ?.filter { it.key.startsWith(lower) && it.key != lower }
                     ?.sortedByDescending { it.value }
-                    ?.take(limit)
-                    ?.forEach { matches.add(applyCase(it.key, isCapitalized)) }
+                    ?.take(3)
+                    ?.forEach { prefixMatches.add(applyCase(it.key, isCapitalized)) }
             }
-            if (matches.size < limit && p1 != null) {
+            if (prefixMatches.size < 3 && p1 != null) {
                 bigrams[p1]?.entries
                     ?.asSequence()
                     ?.filter { it.key.startsWith(lower) && it.key != lower }
                     ?.sortedByDescending { it.value }
-                    ?.take(limit)
-                    ?.forEach { matches.add(applyCase(it.key, isCapitalized)) }
+                    ?.take(3)
+                    ?.forEach { prefixMatches.add(applyCase(it.key, isCapitalized)) }
             }
-            // 2. Personal unigrams
-            if (matches.size < limit) {
+            if (prefixMatches.size < 3) {
                 unigrams.entries
                     .asSequence()
                     .filter { it.key.startsWith(lower) && it.key != lower }
                     .sortedByDescending { it.value }
-                    .take(limit)
-                    .forEach { matches.add(applyCase(it.key, isCapitalized)) }
+                    .take(3)
+                    .forEach { prefixMatches.add(applyCase(it.key, isCapitalized)) }
             }
         }
 
-        // 3. 5,200+ word offline dictionary
-        if (matches.size < limit) {
+        if (prefixMatches.size < 3 && p2 != null && p1 != null) {
+            staticTrigrams["$p2 $p1"]?.forEach { cand ->
+                val cLower = cand.lowercase()
+                if (cLower.startsWith(lower) && cLower != lower && prefixMatches.size < 3) {
+                    prefixMatches.add(applyCase(cand, isCapitalized))
+                }
+            }
+        }
+        if (prefixMatches.size < 3 && p1 != null) {
+            staticBigrams[p1]?.forEach { cand ->
+                val cLower = cand.lowercase()
+                if (cLower.startsWith(lower) && cLower != lower && prefixMatches.size < 3) {
+                    prefixMatches.add(applyCase(cand, isCapitalized))
+                }
+            }
+        }
+
+        if (prefixMatches.size < 3) {
             val bucket = prefixBuckets[lower[0]]
             if (bucket != null) {
                 for (word in bucket) {
                     val wLower = word.lowercase()
                     if (wLower.startsWith(lower) && wLower != lower) {
-                        matches.add(applyCase(word, isCapitalized))
-                        if (matches.size >= limit) break
+                        prefixMatches.add(applyCase(word, isCapitalized))
+                        if (prefixMatches.size >= 3) break
                     }
                 }
             }
         }
-        return matches.take(limit)
+
+        if (prefix.length >= 3 && !isKnownWord(prefix)) {
+            val splitCandidate = SmartCorrector.findBestSplitMatch(
+                prefix,
+                highFreqByLength,
+                ::isKnownBigram
+            )
+            val fuzzyCandidates = SmartCorrector.findBestSingleMatches(prefix, wordsByLength, limit = 2)
+
+            val bestFuzzy = fuzzyCandidates.firstOrNull()
+            val primaryCorrection: String? = when {
+                splitCandidate != null && (bestFuzzy == null || splitCandidate.cost <= bestFuzzy.cost + 0.35f) ->
+                    applyCase(splitCandidate.word, isCapitalized)
+                bestFuzzy != null ->
+                    applyCase(bestFuzzy.word, isCapitalized)
+                else -> null
+            }
+
+            if (primaryCorrection != null) {
+                val secondary = mutableListOf<String>()
+                if (bestFuzzy != null && applyCase(bestFuzzy.word, isCapitalized) != primaryCorrection) {
+                    secondary.add(applyCase(bestFuzzy.word, isCapitalized))
+                }
+                fuzzyCandidates.drop(1).forEach {
+                    val w = applyCase(it.word, isCapitalized)
+                    if (w != primaryCorrection && w !in secondary) secondary.add(w)
+                }
+                prefixMatches.forEach {
+                    if (it != primaryCorrection && it !in secondary) secondary.add(it)
+                }
+
+                val slots = mutableListOf(prefix, primaryCorrection)
+                if (secondary.isNotEmpty()) slots.add(secondary.first())
+
+                return SuggestionResult(
+                    slots = slots,
+                    autoCorrectWord = if (prefs.autoCorrectEnabled) primaryCorrection else null,
+                    highlightIndex = 1
+                )
+            }
+        }
+
+        return SuggestionResult(slots = prefixMatches.take(3))
     }
 
     private fun sanitizeWord(raw: String): String? {

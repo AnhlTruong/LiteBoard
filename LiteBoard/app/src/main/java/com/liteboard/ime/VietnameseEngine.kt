@@ -1,8 +1,5 @@
 package com.liteboard.ime
 
-/**
- * Ultra-lightweight pure-Kotlin Vietnamese Telex & VNI input engine.
- */
 object VietnameseEngine {
 
     private val VOWEL_TABLE = arrayOf(
@@ -159,6 +156,7 @@ object VietnameseEngine {
 
     private fun applyHornOrBreve(word: String, rawChar: Char): String {
         val chars = word.toCharArray()
+
         val uoIdx = findUoPair(chars)
         if (uoIdx >= 0) {
             val uInfo = parseVowel(chars[uoIdx])!!
@@ -171,6 +169,24 @@ object VietnameseEngine {
             if (uInfo.row == 10 && oInfo.row == 8) {
                 chars[uoIdx] = makeVowel(9, uInfo.tone, uInfo.isUpper)
                 chars[uoIdx + 1] = makeVowel(6, oInfo.tone, oInfo.isUpper)
+                return String(chars) + rawChar
+            }
+        }
+
+        val uaIdx = findUaPairNotAfterQ(chars)
+        if (uaIdx >= 0) {
+            val uInfo = parseVowel(chars[uaIdx])!!
+            val aInfo = parseVowel(chars[uaIdx + 1])!!
+            if (uInfo.row == 9) {
+                val carryTone = if (uInfo.tone != 0) uInfo.tone else aInfo.tone
+                chars[uaIdx] = makeVowel(10, carryTone, uInfo.isUpper)
+                if (aInfo.tone != 0) {
+                    chars[uaIdx + 1] = makeVowel(aInfo.row, 0, aInfo.isUpper)
+                }
+                return String(chars)
+            }
+            if (uInfo.row == 10) {
+                chars[uaIdx] = makeVowel(9, uInfo.tone, uInfo.isUpper)
                 return String(chars) + rawChar
             }
         }
@@ -196,6 +212,18 @@ object VietnameseEngine {
             val isU = first.row == 9 || first.row == 10
             val isO = second.row == 6 || second.row == 8
             if (isU && isO) return i
+        }
+        return -1
+    }
+
+    private fun findUaPairNotAfterQ(chars: CharArray): Int {
+        for (i in 0 until chars.size - 1) {
+            if (i > 0 && chars[i - 1].lowercaseChar() == 'q') continue
+            val first = parseVowel(chars[i]) ?: continue
+            val second = parseVowel(chars[i + 1]) ?: continue
+            val isU = first.row == 9 || first.row == 10
+            val isA = second.row == 0
+            if (isU && isA) return i
         }
         return -1
     }
