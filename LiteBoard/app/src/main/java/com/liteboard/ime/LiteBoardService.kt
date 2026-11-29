@@ -759,7 +759,7 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
         quickClipDismiss.setTextColor(palette.hintText)
 
         if (::translateBar.isInitialized) {
-            translateBar.setBackgroundColor(palette.topBarBg)
+            translateBar.setBackgroundColor(palette.toolbarBg)
             translateSrcBtn.background = GradientDrawable().apply {
                 setColor(palette.specialKeyBg)
                 cornerRadius = 8f * dp
