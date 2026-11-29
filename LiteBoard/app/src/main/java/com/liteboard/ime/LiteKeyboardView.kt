@@ -266,12 +266,23 @@ class LiteKeyboardView(
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val width = MeasureSpec.getSize(widthMeasureSpec)
         val rows = currentRows().size
-        val baseRowDp = when {
-            page == KeyboardPage.NUMPAD -> 56f
-            rows >= 5 -> 46f
-            else -> 54f
+        val isLandscape = resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+        val baseRowDp = if (isLandscape) {
+            when {
+                page == KeyboardPage.NUMPAD -> 46f
+                rows >= 5 -> 38f
+                else -> 44f
+            }
+        } else {
+            when {
+                page == KeyboardPage.NUMPAD -> 56f
+                rows >= 5 -> 46f
+                else -> 54f
+            }
         }
-        val scaledHeight = (rows * baseRowDp * dp * (prefs.heightPercent / 100f) + 22f * dp).toInt()
+        val heightPct = if (isLandscape) prefs.landscapeHeightPercent else prefs.heightPercent
+        val padExtraDp = if (isLandscape) 16f else 22f
+        val scaledHeight = (rows * baseRowDp * dp * (heightPct / 100f) + padExtraDp * dp).toInt()
         setMeasuredDimension(width, scaledHeight)
     }
 

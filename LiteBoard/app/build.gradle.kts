@@ -11,8 +11,8 @@ android {
         applicationId = "com.liteboard.ime"
         minSdk = 24
         targetSdk = 35
-        versionCode = 11
-        versionName = "1.9.1"
+        versionCode = 14
+        versionName = "2.0.0"
     }
 
     signingConfigs {

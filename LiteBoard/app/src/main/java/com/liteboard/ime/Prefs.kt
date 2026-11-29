@@ -49,6 +49,10 @@ class Prefs(context: Context) {
         get() = sp.getInt("height_percent", 100).coerceIn(80, 130)
         set(value) = sp.edit().putInt("height_percent", value.coerceIn(80, 130)).apply()
 
+    var landscapeHeightPercent: Int
+        get() = sp.getInt("landscape_height_percent", 90).coerceIn(60, 130)
+        set(value) = sp.edit().putInt("landscape_height_percent", value.coerceIn(60, 130)).apply()
+
     var keyTextScalePercent: Int
         get() = sp.getInt("key_text_scale", 105).coerceIn(80, 140)
         set(value) = sp.edit().putInt("key_text_scale", value.coerceIn(80, 140)).apply()
@@ -102,7 +106,7 @@ class Prefs(context: Context) {
         set(value) = sp.edit().putBoolean("show_suggestions", value).apply()
 
     var autoCorrectEnabled: Boolean
-        get() = sp.getBoolean("auto_correct", true)
+        get() = sp.getBoolean("auto_correct", false)
         set(value) = sp.edit().putBoolean("auto_correct", value).apply()
 
     var smartLearningEnabled: Boolean
@@ -112,6 +116,18 @@ class Prefs(context: Context) {
     var quickClipboardChip: Boolean
         get() = sp.getBoolean("quick_clip_chip", true)
         set(value) = sp.edit().putBoolean("quick_clip_chip", value).apply()
+
+    var translateSourceLang: String
+        get() = sp.getString("translate_src_lang", "vi") ?: "vi"
+        set(value) = sp.edit().putString("translate_src_lang", value).apply()
+
+    var translateTargetLang: String
+        get() = sp.getString("translate_dst_lang", "en") ?: "en"
+        set(value) = sp.edit().putString("translate_dst_lang", value).apply()
+
+    var myMemoryEmail: String
+        get() = sp.getString("mymemory_email", "") ?: ""
+        set(value) = sp.edit().putString("mymemory_email", value.trim()).apply()
 
     var oneHandMode: OneHandMode
         get() = OneHandMode.fromCode(sp.getInt("one_hand_mode", OneHandMode.OFF.code))

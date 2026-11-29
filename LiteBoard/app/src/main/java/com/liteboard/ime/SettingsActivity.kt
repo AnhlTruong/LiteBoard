@@ -310,7 +310,7 @@ class SettingsActivity : Activity() {
 
         root.addView(sectionTitle("Bố cục & Kích thước chữ"))
         val heightLabel = TextView(this).apply {
-            text = "Chiều cao bàn phím: ${prefs.heightPercent}%"
+            text = "Chiều cao bàn phím (dọc): ${prefs.heightPercent}%"
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
         }
         root.addView(heightLabel)
@@ -321,7 +321,27 @@ class SettingsActivity : Activity() {
                 override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
                     val value = progress + 80
                     prefs.heightPercent = value
-                    heightLabel.text = "Chiều cao bàn phím: $value%"
+                    heightLabel.text = "Chiều cao bàn phím (dọc): $value%"
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+        })
+
+        val landHeightLabel = TextView(this).apply {
+            text = "Chiều cao bàn phím (xoay ngang): ${prefs.landscapeHeightPercent}%"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setPadding(0, (8 * dp).toInt(), 0, 0)
+        }
+        root.addView(landHeightLabel)
+        root.addView(SeekBar(this).apply {
+            max = 70
+            progress = prefs.landscapeHeightPercent - 60
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                    val value = progress + 60
+                    prefs.landscapeHeightPercent = value
+                    landHeightLabel.text = "Chiều cao bàn phím (xoay ngang): $value%"
                 }
                 override fun onStartTrackingTouch(sb: SeekBar?) {}
                 override fun onStopTrackingTouch(sb: SeekBar?) {}
@@ -384,6 +404,35 @@ class SettingsActivity : Activity() {
         root.addView(toggleRow("Tự động viết hoa đầu câu", prefs.autoCap) { prefs.autoCap = it })
         root.addView(toggleRow("Nhấn đúp Space để chấm câu", prefs.doubleSpacePeriod) { prefs.doubleSpacePeriod = it })
         root.addView(toggleRow("Vuốt phím Space để di chuyển con trỏ", prefs.spaceCursorSwipe) { prefs.spaceCursorSwipe = it })
+
+        root.addView(sectionTitle("Dịch trực tiếp (MyMemory API)"))
+        root.addView(TextView(this).apply {
+            text = "Mặc định miễn phí 5.000 ký tự/ngày (không cần đăng ký). Nhập email hợp lệ bên dưới để MyMemory nâng lên 50.000 ký tự/ngày:"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            setPadding(0, 0, 0, (6 * dp).toInt())
+        })
+        val emailRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, (8 * dp).toInt())
+        }
+        val emailInput = EditText(this).apply {
+            hint = "Email tùy chọn (vd: ban@gmail.com)"
+            setText(prefs.myMemoryEmail)
+            setSingleLine(true)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        emailRow.addView(emailInput)
+        emailRow.addView(Button(this).apply {
+            text = "Lưu"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            setOnClickListener {
+                prefs.myMemoryEmail = emailInput.text?.toString()?.trim().orEmpty()
+                Toast.makeText(this@SettingsActivity, "Đã lưu email MyMemory.", Toast.LENGTH_SHORT).show()
+            }
+        })
+        root.addView(emailRow)
 
         root.addView(sectionTitle("Phản hồi khi gõ"))
         root.addView(toggleRow("Rung khi nhấn phím", prefs.hapticEnabled) { prefs.hapticEnabled = it })
