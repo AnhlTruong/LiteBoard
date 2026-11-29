@@ -117,6 +117,18 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("quick_clip_chip", true)
         set(value) = sp.edit().putBoolean("quick_clip_chip", value).apply()
 
+    var translateSourceLang: String
+        get() = sp.getString("translate_src_lang", "vi") ?: "vi"
+        set(value) = sp.edit().putString("translate_src_lang", value).apply()
+
+    var translateTargetLang: String
+        get() = sp.getString("translate_dst_lang", "en") ?: "en"
+        set(value) = sp.edit().putString("translate_dst_lang", value).apply()
+
+    var myMemoryEmail: String
+        get() = sp.getString("mymemory_email", "") ?: ""
+        set(value) = sp.edit().putString("mymemory_email", value.trim()).apply()
+
     var oneHandMode: OneHandMode
         get() = OneHandMode.fromCode(sp.getInt("one_hand_mode", OneHandMode.OFF.code))
         set(value) = sp.edit().putInt("one_hand_mode", value.code).apply()

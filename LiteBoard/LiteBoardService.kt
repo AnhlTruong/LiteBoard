@@ -48,6 +48,9 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
     private val suggestExecutor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val suggestGen = AtomicInteger(0)
+    private val translateExecutor = Executors.newSingleThreadExecutor()
+    private val translateGen = AtomicInteger(0)
+    private var translatePendingRunnable: Runnable? = null
 
     private lateinit var rootContainer: LinearLayout
     private lateinit var topBarContainer: LinearLayout
@@ -59,7 +62,13 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
     private lateinit var quickClipIcon: ImageView
     private lateinit var quickClipLabel: TextView
     private lateinit var quickClipDismiss: TextView
-    private lateinit var langBadgeBtn: TextView
+    private lateinit var translateBar: LinearLayout
+    private lateinit var translateSrcBtn: TextView
+    private lateinit var translateSwapBtn: TextView
+    private lateinit var translateDstBtn: TextView
+    private lateinit var translatePreviewTv: TextView
+    private lateinit var translateGoBtn: TextView
+    private lateinit var translateCloseBtn: TextView
     private val toolbarIcons = mutableListOf<ImageView>()
     private val suggestionBtns = mutableListOf<TextView>()
     private val suggestionDividers = mutableListOf<View>()
@@ -78,6 +87,8 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
     private var quickClipDismissedKey: String? = null
     private var lastSeenClipKey: String? = null
     private var quickClipShownOnce: Boolean = false
+    private var translateModeActive: Boolean = false
+    private val translateBuffer = StringBuilder()
 
     // Active SwiftKey-style autocorrect state + 1-tap Backspace undo memory
     @Volatile private var pendingAutoCorrect: String? = null
@@ -139,6 +150,7 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
     override fun onDestroy() {
         predictor.flushNow()
         suggestExecutor.shutdownNow()
+        translateExecutor.shutdownNow()
         clipboardManager?.removePrimaryClipChangedListener(clipListener)
         super.onDestroy()
     }
@@ -152,6 +164,7 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
 
     override fun onFinishInputView(finishingInput: Boolean) {
         consumeQuickClipIfShown()
+        if (translateModeActive) exitTranslateMode(commitComposing = true)
         if (::keyboardView.isInitialized) keyboardView.dismissKeyPopup()
         predictor.flushNow()
         super.onFinishInputView(finishingInput)
@@ -179,6 +192,7 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
 
         menuToggleBtn = ImageView(this).apply {
             setImageResource(R.drawable.ic_grid_menu)
+            visibility = View.GONE
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             setPadding((10 * dp).toInt(), (10 * dp).toInt(), (10 * dp).toInt(), (10 * dp).toInt())
             layoutParams = LinearLayout.LayoutParams((44 * dp).toInt(), ViewGroup.LayoutParams.MATCH_PARENT)
@@ -214,7 +228,9 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
         keyboardView = LiteKeyboardView(this, prefs, this)
         panelHost.addView(keyboardView)
 
+        buildTranslateBar(dp)
         rootContainer.addView(topBarContainer)
+        rootContainer.addView(translateBar)
         rootContainer.addView(panelHost)
 
         applyTheme()
@@ -253,7 +269,7 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
 
         addIconBtn(R.drawable.ic_emoji) { togglePanel(PanelMode.EMOJI) }
         addIconBtn(R.drawable.ic_clipboard) { togglePanel(PanelMode.CLIPBOARD) }
-        addIconBtn(R.drawable.ic_edit) { togglePanel(PanelMode.TEXT_EDIT) }
+        addIconBtn(R.drawable.ic_translate) { toggleTranslateMode() }
         addIconBtn(R.drawable.ic_palette) {
             prefs.themeId = ThemeRegistry.nextThemeId(prefs.themeId)
             applyTheme()
@@ -262,29 +278,6 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
             prefs.cycleOneHandMode()
             keyboardView.refreshLayout()
         }
-
-        langBadgeBtn = TextView(this).apply {
-            text = prefs.vietnameseMode.shortLabel
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-            setTypeface(null, Typeface.BOLD)
-            gravity = Gravity.CENTER
-            maxLines = 1
-            setPadding((8 * dp).toInt(), (4 * dp).toInt(), (8 * dp).toInt(), (4 * dp).toInt())
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                (26 * dp).toInt()
-            ).apply {
-                marginStart = (2 * dp).toInt()
-                marginEnd = (2 * dp).toInt()
-            }
-            setOnClickListener {
-                onFeedback()
-                prefs.cycleVietnameseMode()
-                text = prefs.vietnameseMode.shortLabel
-                keyboardView.invalidate()
-            }
-        }
-        toolbarRow.addView(langBadgeBtn)
 
         addIconBtn(R.drawable.ic_settings) {
             val intent = Intent(this, SettingsActivity::class.java).apply {
@@ -451,6 +444,221 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
         }
     }
 
+    private fun buildTranslateBar(dp: Float) {
+        translateBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            setPadding((6 * dp).toInt(), (4 * dp).toInt(), (6 * dp).toInt(), (4 * dp).toInt())
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                (44 * dp).toInt()
+            )
+        }
+
+        fun makeLangPill(initial: String, onClick: () -> Unit): TextView {
+            return TextView(this).apply {
+                text = initial
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                setTypeface(null, Typeface.BOLD)
+                gravity = Gravity.CENTER
+                setPadding((7 * dp).toInt(), (4 * dp).toInt(), (7 * dp).toInt(), (4 * dp).toInt())
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    (28 * dp).toInt()
+                )
+                setOnClickListener {
+                    onFeedback()
+                    onClick()
+                }
+            }
+        }
+
+        translateSrcBtn = makeLangPill(TranslateClient.shortLabel(prefs.translateSourceLang)) {
+            prefs.translateSourceLang = TranslateClient.nextLang(prefs.translateSourceLang, prefs.translateTargetLang)
+            translateSrcBtn.text = TranslateClient.shortLabel(prefs.translateSourceLang)
+            if (translateBuffer.isNotEmpty()) scheduleLiveTranslation(delayMs = 50L)
+        }
+        translateSwapBtn = TextView(this).apply {
+            text = "⇄"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            gravity = Gravity.CENTER
+            setPadding((5 * dp).toInt(), 0, (5 * dp).toInt(), 0)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            setOnClickListener {
+                onFeedback()
+                val tmp = prefs.translateSourceLang
+                prefs.translateSourceLang = prefs.translateTargetLang
+                prefs.translateTargetLang = tmp
+                translateSrcBtn.text = TranslateClient.shortLabel(prefs.translateSourceLang)
+                translateDstBtn.text = TranslateClient.shortLabel(prefs.translateTargetLang)
+                if (translateBuffer.isNotEmpty()) scheduleLiveTranslation(delayMs = 50L)
+            }
+        }
+        translateDstBtn = makeLangPill(TranslateClient.shortLabel(prefs.translateTargetLang)) {
+            prefs.translateTargetLang = TranslateClient.nextLang(prefs.translateTargetLang, prefs.translateSourceLang)
+            translateDstBtn.text = TranslateClient.shortLabel(prefs.translateTargetLang)
+            if (translateBuffer.isNotEmpty()) scheduleLiveTranslation(delayMs = 50L)
+        }
+
+        translatePreviewTv = TextView(this).apply {
+            text = "Gõ để dịch trực tiếp..."
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.START
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding((8 * dp).toInt(), (4 * dp).toInt(), (8 * dp).toInt(), (4 * dp).toInt())
+            layoutParams = LinearLayout.LayoutParams(0, (32 * dp).toInt(), 1f).apply {
+                marginStart = (6 * dp).toInt()
+                marginEnd = (4 * dp).toInt()
+            }
+        }
+
+        translateGoBtn = TextView(this).apply {
+            text = "Dịch"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTypeface(null, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setPadding((9 * dp).toInt(), (4 * dp).toInt(), (9 * dp).toInt(), (4 * dp).toInt())
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                (30 * dp).toInt()
+            )
+            setOnClickListener {
+                onFeedback()
+                if (translateBuffer.isNotEmpty()) {
+                    scheduleLiveTranslation(delayMs = 0L)
+                } else {
+                    val selected = currentInputConnection?.getSelectedText(0)?.toString()?.trim().orEmpty()
+                    if (selected.isNotEmpty()) {
+                        translateBuffer.clear()
+                        translateBuffer.append(selected)
+                        updateTranslatePreview()
+                        scheduleLiveTranslation(delayMs = 0L)
+                    }
+                }
+            }
+        }
+
+        translateCloseBtn = TextView(this).apply {
+            text = "✕"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            gravity = Gravity.CENTER
+            setPadding((6 * dp).toInt(), 0, (4 * dp).toInt(), 0)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            setOnClickListener {
+                onFeedback()
+                exitTranslateMode(commitComposing = true)
+            }
+        }
+
+        translateBar.addView(translateSrcBtn)
+        translateBar.addView(translateSwapBtn)
+        translateBar.addView(translateDstBtn)
+        translateBar.addView(translatePreviewTv)
+        translateBar.addView(translateGoBtn)
+        translateBar.addView(translateCloseBtn)
+    }
+
+    private fun toggleTranslateMode() {
+        if (translateModeActive) {
+            exitTranslateMode(commitComposing = true)
+        } else {
+            enterTranslateMode()
+        }
+    }
+
+    private fun enterTranslateMode() {
+        activePanel = PanelMode.KEYBOARD
+        showKeyboardPanel()
+        translateModeActive = true
+        translateBuffer.clear()
+        translateSrcBtn.text = TranslateClient.shortLabel(prefs.translateSourceLang)
+        translateDstBtn.text = TranslateClient.shortLabel(prefs.translateTargetLang)
+        translateBar.visibility = View.VISIBLE
+        menuForcedOpen = false
+
+        val selected = currentInputConnection?.getSelectedText(0)?.toString()?.trim().orEmpty()
+        if (selected.isNotEmpty()) {
+            translateBuffer.append(selected)
+            updateTranslatePreview()
+            scheduleLiveTranslation(delayMs = 0L)
+        } else {
+            updateTranslatePreview()
+        }
+    }
+
+    private fun exitTranslateMode(commitComposing: Boolean) {
+        translatePendingRunnable?.let { mainHandler.removeCallbacks(it) }
+        translatePendingRunnable = null
+        translateGen.incrementAndGet()
+        if (commitComposing && translateModeActive) {
+            currentInputConnection?.finishComposingText()
+        }
+        translateModeActive = false
+        translateBuffer.clear()
+        if (::translateBar.isInitialized) {
+            translateBar.visibility = View.GONE
+        }
+        updateTopBarState()
+    }
+
+    private fun updateTranslatePreview(statusSuffix: String = "") {
+        if (!::translatePreviewTv.isInitialized) return
+        val palette = ThemeRegistry.resolve(prefs)
+        val raw = translateBuffer.toString()
+        if (raw.isEmpty()) {
+            translatePreviewTv.text = "Gõ để dịch trực tiếp..."
+            translatePreviewTv.setTextColor(palette.hintText)
+        } else {
+            translatePreviewTv.text = if (statusSuffix.isEmpty()) raw else "$raw $statusSuffix"
+            translatePreviewTv.setTextColor(palette.keyText)
+        }
+    }
+
+    private fun scheduleLiveTranslation(delayMs: Long = 520L) {
+        translatePendingRunnable?.let { mainHandler.removeCallbacks(it) }
+        val textSnapshot = translateBuffer.toString().trim()
+        if (textSnapshot.isEmpty()) {
+            currentInputConnection?.setComposingText("", 1)
+            updateTranslatePreview()
+            return
+        }
+        val gen = translateGen.incrementAndGet()
+        val runnable = Runnable {
+            if (!translateModeActive || gen != translateGen.get()) return@Runnable
+            updateTranslatePreview("…")
+            val srcLang = prefs.translateSourceLang
+            val dstLang = prefs.translateTargetLang
+            val email = prefs.myMemoryEmail
+            translateExecutor.execute {
+                val res = TranslateClient.translate(textSnapshot, srcLang, dstLang, email)
+                mainHandler.post {
+                    if (!translateModeActive || gen != translateGen.get()) return@post
+                    if (res.translated != null) {
+                        currentInputConnection?.setComposingText(res.translated, 1)
+                        updateTranslatePreview()
+                    } else if (res.error != null) {
+                        updateTranslatePreview()
+                        Toast.makeText(this@LiteBoardService, res.error, Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        }
+        translatePendingRunnable = runnable
+        if (delayMs <= 0L) {
+            mainHandler.post(runnable)
+        } else {
+            mainHandler.postDelayed(runnable, delayMs)
+        }
+    }
+
     private fun clearUndoState() {
         lastAutoRaw = null
         lastAutoCommitted = null
@@ -466,6 +674,7 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
         showKeyboardPanel()
 
         consumeQuickClipIfShown()
+        if (translateModeActive) exitTranslateMode(commitComposing = false)
         // Check if user copied something brand new right before tapping the text box
         captureCurrentClipboard(showQuickChip = true)
 
@@ -505,13 +714,6 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
         toolbarIcons.forEach { iv ->
             iv.setColorFilter(palette.keyText, PorterDuff.Mode.SRC_IN)
         }
-        langBadgeBtn.text = prefs.vietnameseMode.shortLabel
-        langBadgeBtn.setTextColor(palette.hintText)
-        langBadgeBtn.background = GradientDrawable().apply {
-            setColor(palette.keyBg)
-            cornerRadius = 13f * dp
-            setStroke((1 * dp).toInt(), palette.keyBorder)
-        }
         suggestionDividers.forEach { div ->
             div.setBackgroundColor(palette.keyBorder)
         }
@@ -524,6 +726,33 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
         quickClipIcon.setColorFilter(palette.accentBg, PorterDuff.Mode.SRC_IN)
         quickClipLabel.setTextColor(palette.keyText)
         quickClipDismiss.setTextColor(palette.hintText)
+
+        if (::translateBar.isInitialized) {
+            translateBar.setBackgroundColor(palette.toolbarBg)
+            translateSrcBtn.background = GradientDrawable().apply {
+                setColor(palette.specialKeyBg)
+                cornerRadius = 8f * dp
+            }
+            translateSrcBtn.setTextColor(palette.keyText)
+            translateDstBtn.background = GradientDrawable().apply {
+                setColor(palette.specialKeyBg)
+                cornerRadius = 8f * dp
+            }
+            translateDstBtn.setTextColor(palette.keyText)
+            translateSwapBtn.setTextColor(palette.accentBg)
+            translatePreviewTv.background = GradientDrawable().apply {
+                setColor(palette.keyBg)
+                cornerRadius = 10f * dp
+                setStroke((1f * dp).toInt(), palette.keyBorder)
+            }
+            translatePreviewTv.setTextColor(if (translateBuffer.isEmpty()) palette.hintText else palette.keyText)
+            translateGoBtn.background = GradientDrawable().apply {
+                setColor(palette.accentBg)
+                cornerRadius = 9f * dp
+            }
+            translateGoBtn.setTextColor(palette.accentText)
+            translateCloseBtn.setTextColor(palette.hintText)
+        }
 
         updateTopBarState()
     }
@@ -632,6 +861,7 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
     }
 
     private fun showToolbar() {
+        menuToggleBtn.visibility = View.GONE
         toolbarRow.visibility = View.VISIBLE
         suggestionRow.visibility = View.GONE
         quickClipRow.visibility = View.GONE
@@ -647,6 +877,7 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
             quickClipLabel.text = item.text.replace('\n', ' ')
         }
         quickClipShownOnce = true
+        menuToggleBtn.visibility = View.GONE
         toolbarRow.visibility = View.GONE
         suggestionRow.visibility = View.GONE
         quickClipRow.visibility = View.VISIBLE
@@ -684,6 +915,7 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
         for (i in suggestionDividers.indices) {
             suggestionDividers[i].visibility = if (i + 1 < res.slots.size && res.highlightIndex < 0) View.VISIBLE else View.INVISIBLE
         }
+        menuToggleBtn.visibility = View.VISIBLE
         toolbarRow.visibility = View.GONE
         quickClipRow.visibility = View.GONE
         suggestionRow.visibility = View.VISIBLE
@@ -1189,6 +1421,27 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
         menuForcedOpen = false
         clearUndoState()
 
+        if (translateModeActive) {
+            if (text.length == 1 && prefs.vietnameseMode != VietnameseMode.OFF && keyboardView.page == KeyboardPage.LETTERS) {
+                val ch = text[0]
+                val bufStr = translateBuffer.toString()
+                val lastSpace = bufStr.lastIndexOfAny(charArrayOf(' ', '\n', '\t'))
+                val trailingWord = if (lastSpace >= 0) bufStr.substring(lastSpace + 1) else bufStr
+                if (trailingWord.isNotEmpty()) {
+                    val transformed = VietnameseEngine.processChar(trailingWord, ch, prefs.vietnameseMode)
+                    translateBuffer.delete(translateBuffer.length - trailingWord.length, translateBuffer.length)
+                    translateBuffer.append(transformed)
+                } else {
+                    translateBuffer.append(text)
+                }
+            } else {
+                translateBuffer.append(text)
+            }
+            updateTranslatePreview()
+            scheduleLiveTranslation()
+            return
+        }
+
         if (text.length == 1 && prefs.vietnameseMode != VietnameseMode.OFF && keyboardView.page == KeyboardPage.LETTERS) {
             val ch = text[0]
             val lower = ch.lowercaseChar()
@@ -1235,6 +1488,17 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
         val ic = currentInputConnection ?: return
         menuForcedOpen = false
 
+        if (translateModeActive) {
+            if (translateBuffer.isNotEmpty()) {
+                translateBuffer.deleteCharAt(translateBuffer.length - 1)
+                updateTranslatePreview()
+                scheduleLiveTranslation()
+            } else {
+                ic.deleteSurroundingText(1, 0)
+            }
+            return
+        }
+
         val undoRaw = lastAutoRaw
         val undoCommitted = lastAutoCommitted
         if (undoRaw != null && undoCommitted != null) {
@@ -1269,6 +1533,18 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
         val ic = currentInputConnection ?: return
         menuForcedOpen = false
         clearUndoState()
+
+        if (translateModeActive && translateBuffer.isNotEmpty()) {
+            while (translateBuffer.isNotEmpty() && translateBuffer.last().isWhitespace()) {
+                translateBuffer.deleteCharAt(translateBuffer.length - 1)
+            }
+            while (translateBuffer.isNotEmpty() && !translateBuffer.last().isWhitespace()) {
+                translateBuffer.deleteCharAt(translateBuffer.length - 1)
+            }
+            updateTranslatePreview()
+            scheduleLiveTranslation()
+            return
+        }
         val before = ic.getTextBeforeCursor(50, 0)?.toString() ?: return
         if (before.isEmpty()) return
         var count = 0
@@ -1291,6 +1567,13 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
         consumeQuickClipIfShown()
         val ic = currentInputConnection ?: return
         menuForcedOpen = false
+
+        if (translateModeActive) {
+            translateBuffer.append(' ')
+            updateTranslatePreview()
+            scheduleLiveTranslation()
+            return
+        }
         val (prev2, prev1, currentWord) = extractTrailingContext()
 
         val autoTarget = pendingAutoCorrect
@@ -1346,6 +1629,14 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
         val ic = currentInputConnection ?: return
         menuForcedOpen = false
         clearUndoState()
+
+        if (translateModeActive && translateBuffer.isNotEmpty()) {
+            translatePendingRunnable?.let { mainHandler.removeCallbacks(it) }
+            ic.finishComposingText()
+            translateBuffer.clear()
+            updateTranslatePreview()
+            return
+        }
         val (prev2, prev1, currentWord) = extractTrailingContext()
         if (currentWord.isNotEmpty()) {
             predictor.learnSequence(prev2, prev1, currentWord)
