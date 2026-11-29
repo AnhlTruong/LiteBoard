@@ -27,34 +27,52 @@ object KeyboardLayouts {
         KeyDef("6"), KeyDef("7"), KeyDef("8"), KeyDef("9"), KeyDef("0")
     )
 
-    val lettersRows: List<List<KeyDef>> = listOf(
-        listOf(
-            KeyDef("q", altChar = "1"), KeyDef("w", altChar = "2"), KeyDef("e", altChar = "3"),
-            KeyDef("r", altChar = "4"), KeyDef("t", altChar = "5"), KeyDef("y", altChar = "6"),
-            KeyDef("u", altChar = "7"), KeyDef("i", altChar = "8"), KeyDef("o", altChar = "9"),
-            KeyDef("p", altChar = "0")
-        ),
-        listOf(
-            KeyDef("a", altChar = "@"), KeyDef("s", altChar = "#"), KeyDef("d", altChar = "$"),
-            KeyDef("f", altChar = "_"), KeyDef("g", altChar = "&"), KeyDef("h", altChar = "-"),
-            KeyDef("j", altChar = "+"), KeyDef("k", altChar = "("), KeyDef("l", altChar = ")")
-        ),
-        listOf(
-            KeyDef("⇧", weight = 1.5f, action = KeyAction.SHIFT),
-            KeyDef("z", altChar = "*"), KeyDef("x", altChar = "\""), KeyDef("c", altChar = "'"),
-            KeyDef("v", altChar = ":"), KeyDef("b", altChar = ";"), KeyDef("n", altChar = "!"),
-            KeyDef("m", altChar = "?"),
-            KeyDef("⌫", weight = 1.5f, action = KeyAction.BACKSPACE)
-        ),
-        listOf(
-            KeyDef("?123", weight = 1.4f, action = KeyAction.SWITCH_SYMBOLS),
-            KeyDef(",", weight = 0.9f, altChar = ";"),
-            KeyDef("☺", weight = 0.9f, action = KeyAction.EMOJI),
-            KeyDef("Space", code = " ", weight = 4.3f, action = KeyAction.SPACE),
-            KeyDef(".", weight = 0.9f, altChar = "?"),
-            KeyDef("↵", weight = 1.6f, action = KeyAction.ENTER)
-        )
+    private val letterRow1 = listOf(
+        KeyDef("q", altChar = "1"), KeyDef("w", altChar = "2"), KeyDef("e", altChar = "3"),
+        KeyDef("r", altChar = "4"), KeyDef("t", altChar = "5"), KeyDef("y", altChar = "6"),
+        KeyDef("u", altChar = "7"), KeyDef("i", altChar = "8"), KeyDef("o", altChar = "9"),
+        KeyDef("p", altChar = "0")
     )
+
+    private val letterRow2 = listOf(
+        KeyDef("a", altChar = "@"), KeyDef("s", altChar = "#"), KeyDef("d", altChar = "$"),
+        KeyDef("f", altChar = "_"), KeyDef("g", altChar = "&"), KeyDef("h", altChar = "-"),
+        KeyDef("j", altChar = "+"), KeyDef("k", altChar = "("), KeyDef("l", altChar = ")")
+    )
+
+    private val letterRow3 = listOf(
+        KeyDef("", weight = 1.5f, action = KeyAction.SHIFT),
+        KeyDef("z", altChar = "*"), KeyDef("x", altChar = "\""), KeyDef("c", altChar = "'"),
+        KeyDef("v", altChar = ":"), KeyDef("b", altChar = ";"), KeyDef("n", altChar = "!"),
+        KeyDef("m", altChar = "?"),
+        KeyDef("", weight = 1.5f, action = KeyAction.BACKSPACE)
+    )
+
+    fun lettersRows(showNumberRow: Boolean, showEmojiKey: Boolean): List<List<KeyDef>> {
+        val bottomRow = if (showEmojiKey) {
+            listOf(
+                KeyDef("?123", weight = 1.5f, action = KeyAction.SWITCH_SYMBOLS),
+                KeyDef(",", weight = 1.0f, altChar = ";"),
+                KeyDef("", weight = 1.0f, action = KeyAction.EMOJI),
+                KeyDef("Space", code = " ", weight = 4.0f, action = KeyAction.SPACE),
+                KeyDef(".", weight = 1.0f, altChar = "?"),
+                KeyDef("", weight = 1.5f, action = KeyAction.ENTER)
+            )
+        } else {
+            listOf(
+                KeyDef("?123", weight = 1.5f, action = KeyAction.SWITCH_SYMBOLS),
+                KeyDef(",", weight = 1.0f, altChar = ";"),
+                KeyDef("Space", code = " ", weight = 5.0f, action = KeyAction.SPACE),
+                KeyDef(".", weight = 1.0f, altChar = "?"),
+                KeyDef("", weight = 1.5f, action = KeyAction.ENTER)
+            )
+        }
+        return if (showNumberRow) {
+            listOf(numberRow, letterRow1, letterRow2, letterRow3, bottomRow)
+        } else {
+            listOf(letterRow1, letterRow2, letterRow3, bottomRow)
+        }
+    }
 
     val symbols1Rows: List<List<KeyDef>> = listOf(
         listOf(
@@ -69,14 +87,14 @@ object KeyboardLayouts {
             KeyDef("=\\<", weight = 1.5f, action = KeyAction.SWITCH_SYMBOLS_2),
             KeyDef("*"), KeyDef("\""), KeyDef("'"), KeyDef(":"), KeyDef(";"),
             KeyDef("!"), KeyDef("?"),
-            KeyDef("⌫", weight = 1.5f, action = KeyAction.BACKSPACE)
+            KeyDef("", weight = 1.5f, action = KeyAction.BACKSPACE)
         ),
         listOf(
             KeyDef("ABC", weight = 1.5f, action = KeyAction.SWITCH_LETTERS),
             KeyDef(",", weight = 1.0f),
-            KeyDef("Space", code = " ", weight = 4.9f, action = KeyAction.SPACE),
+            KeyDef("Space", code = " ", weight = 5.0f, action = KeyAction.SPACE),
             KeyDef(".", weight = 1.0f),
-            KeyDef("↵", weight = 1.6f, action = KeyAction.ENTER)
+            KeyDef("", weight = 1.5f, action = KeyAction.ENTER)
         )
     )
 
@@ -93,35 +111,35 @@ object KeyboardLayouts {
             KeyDef("?123", weight = 1.5f, action = KeyAction.SWITCH_SYMBOLS),
             KeyDef("%"), KeyDef("©"), KeyDef("®"), KeyDef("™"), KeyDef("✓"),
             KeyDef("["), KeyDef("]"),
-            KeyDef("⌫", weight = 1.5f, action = KeyAction.BACKSPACE)
+            KeyDef("", weight = 1.5f, action = KeyAction.BACKSPACE)
         ),
         listOf(
             KeyDef("ABC", weight = 1.5f, action = KeyAction.SWITCH_LETTERS),
             KeyDef("<", weight = 1.0f),
-            KeyDef("Space", code = " ", weight = 4.9f, action = KeyAction.SPACE),
+            KeyDef("Space", code = " ", weight = 5.0f, action = KeyAction.SPACE),
             KeyDef(">", weight = 1.0f),
-            KeyDef("↵", weight = 1.6f, action = KeyAction.ENTER)
+            KeyDef("", weight = 1.5f, action = KeyAction.ENTER)
         )
     )
 
     val emojiCategories: List<Pair<String, List<String>>> = listOf(
-        "😀" to listOf(
+        "Mặt cười" to listOf(
             "😀", "😃", "😄", "😁", "😆", "😅", "😂", "🤣", "😊", "😇",
             "🙂", "😉", "😍", "🥰", "😘", "😋", "😎", "🤩", "🥳", "🤔",
             "🤗", "😐", "😑", "🙄", "😏", "😮", "😢", "😭", "😤", "😡",
             "🤯", "😴", "🤒", "🥺", "🥹", "😬"
         ),
-        "👍" to listOf(
+        "Cử chỉ" to listOf(
             "👍", "👎", "👏", "🙌", "🤝", "🙏", "✌️", "🤞", "🤟", "🤘",
             "👌", "🤌", "👋", "🤚", "✋", "💪", "🫡", "🫶", "✍️", "👀",
             "🧠", "🎉", "🔥", "✨", "⭐", "💯", "🚀", "⚡"
         ),
-        "❤️" to listOf(
+        "Tim & Đời" to listOf(
             "❤️", "🧡", "💛", "💚", "💙", "💜", "🖤", "🤍", "🤎", "💔",
             "❤️‍🔥", "💕", "💞", "💓", "💗", "💖", "💘", "💝", "🌸", "🌹",
             "🌻", "🍀", "🌈", "☀️", "🌙", "☕", "🧋", "🍜"
         ),
-        "💼" to listOf(
+        "Công việc" to listOf(
             "📱", "💻", "⌨️", "🖥️", "📊", "📈", "📉", "📝", "📌", "📎",
             "📅", "⏰", "✅", "❌", "⚠️", "❓", "💡", "🔒", "🔑", "📁",
             "📧", "📞", "🏠", "🚗", "✈️", "🇻🇳", "🇺🇸", "🇯🇵"

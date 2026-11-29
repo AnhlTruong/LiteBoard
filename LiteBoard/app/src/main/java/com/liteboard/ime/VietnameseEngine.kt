@@ -2,7 +2,6 @@ package com.liteboard.ime
 
 /**
  * Ultra-lightweight pure-Kotlin Vietnamese Telex & VNI input engine.
- * Supports vowel diacritics, tone placement rules, tone removal, and double-key undo.
  */
 object VietnameseEngine {
 

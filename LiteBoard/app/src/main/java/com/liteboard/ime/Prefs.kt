@@ -3,10 +3,10 @@ package com.liteboard.ime
 import android.content.Context
 import android.content.SharedPreferences
 
-enum class VietnameseMode(val code: Int, val label: String) {
-    TELEX(0, "VI · Telex"),
-    VNI(1, "VI · VNI"),
-    OFF(2, "EN");
+enum class VietnameseMode(val code: Int, val label: String, val shortLabel: String) {
+    TELEX(0, "Tiếng Việt · Telex", "TELEX"),
+    VNI(1, "Tiếng Việt · VNI", "VNI"),
+    OFF(2, "English", "EN");
 
     companion object {
         fun fromCode(code: Int): VietnameseMode =
@@ -49,9 +49,17 @@ class Prefs(context: Context) {
         get() = sp.getInt("height_percent", 100).coerceIn(80, 130)
         set(value) = sp.edit().putInt("height_percent", value.coerceIn(80, 130)).apply()
 
+    var keyTextScalePercent: Int
+        get() = sp.getInt("key_text_scale", 105).coerceIn(80, 140)
+        set(value) = sp.edit().putInt("key_text_scale", value.coerceIn(80, 140)).apply()
+
     var showNumberRow: Boolean
-        get() = sp.getBoolean("show_number_row", true)
+        get() = sp.getBoolean("show_number_row", false)
         set(value) = sp.edit().putBoolean("show_number_row", value).apply()
+
+    var showEmojiKey: Boolean
+        get() = sp.getBoolean("show_emoji_key", false)
+        set(value) = sp.edit().putBoolean("show_emoji_key", value).apply()
 
     var showKeyBorders: Boolean
         get() = sp.getBoolean("show_key_borders", true)
@@ -66,8 +74,8 @@ class Prefs(context: Context) {
         set(value) = sp.edit().putBoolean("haptic_enabled", value).apply()
 
     var hapticMs: Int
-        get() = sp.getInt("haptic_ms", 12).coerceIn(5, 40)
-        set(value) = sp.edit().putInt("haptic_ms", value.coerceIn(5, 40)).apply()
+        get() = sp.getInt("haptic_ms", 10).coerceIn(4, 35)
+        set(value) = sp.edit().putInt("haptic_ms", value.coerceIn(4, 35)).apply()
 
     var soundEnabled: Boolean
         get() = sp.getBoolean("sound_enabled", false)
@@ -93,15 +101,13 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("show_suggestions", true)
         set(value) = sp.edit().putBoolean("show_suggestions", value).apply()
 
+    var smartLearningEnabled: Boolean
+        get() = sp.getBoolean("smart_learning", true)
+        set(value) = sp.edit().putBoolean("smart_learning", value).apply()
+
     var oneHandMode: OneHandMode
         get() = OneHandMode.fromCode(sp.getInt("one_hand_mode", OneHandMode.OFF.code))
         set(value) = sp.edit().putInt("one_hand_mode", value.code).apply()
-
-    fun getUserWordsRaw(): String = sp.getString("user_words", "") ?: ""
-
-    fun saveUserWordsRaw(raw: String) {
-        sp.edit().putString("user_words", raw).apply()
-    }
 
     fun cycleVietnameseMode(): VietnameseMode {
         val next = when (vietnameseMode) {

@@ -95,14 +95,13 @@ class SettingsActivity : Activity() {
             setPadding((16 * dp).toInt(), (18 * dp).toInt(), (16 * dp).toInt(), (32 * dp).toInt())
         }
 
-        // Header
         root.addView(TextView(this).apply {
-            text = "LiteBoard v1.1"
+            text = "LiteBoard v1.3"
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 26f)
             setTypeface(null, Typeface.BOLD)
         })
         root.addView(TextView(this).apply {
-            text = "Siêu nhẹ · 100% Ngoại tuyến · Signature Mint–Cobalt · Telex/VNI"
+            text = "Siêu nhẹ · 5.200 từ · Học chuỗi tự động · Đa điểm mượt"
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             setPadding(0, (2 * dp).toInt(), 0, (16 * dp).toInt())
         })
@@ -138,7 +137,7 @@ class SettingsActivity : Activity() {
         root.addView(setupRow)
 
         root.addView(EditText(this).apply {
-            hint = "Chạm vào đây để gõ thử LiteBoard ngay..."
+            hint = "Gõ thử vài lần (vd: lên hải thần đi) để test học chuỗi..."
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -157,7 +156,7 @@ class SettingsActivity : Activity() {
         val viButtons = mutableListOf<Button>()
         VietnameseMode.entries.forEach { mode ->
             val btn = Button(this).apply {
-                text = mode.label
+                text = mode.shortLabel
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                 alpha = if (prefs.vietnameseMode == mode) 1f else 0.55f
                 setOnClickListener {
@@ -256,7 +255,7 @@ class SettingsActivity : Activity() {
             }
             root.addView(dimLabel)
             root.addView(SeekBar(this).apply {
-                max = 65 // 20% .. 85%
+                max = 65
                 progress = prefs.bgDimPercent - 20
                 setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                     override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
@@ -304,8 +303,8 @@ class SettingsActivity : Activity() {
         }
         root.addView(accentRow)
 
-        // Layout & Height
-        root.addView(sectionTitle("Bố cục & Kích thước"))
+        // Layout, Height & Key Font Size
+        root.addView(sectionTitle("Bố cục & Kích thước chữ"))
         val heightLabel = TextView(this).apply {
             text = "Chiều cao bàn phím: ${prefs.heightPercent}%"
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
@@ -325,13 +324,58 @@ class SettingsActivity : Activity() {
             })
         })
 
+        val fontLabel = TextView(this).apply {
+            text = "Cỡ chữ trong phím: ${prefs.keyTextScalePercent}%"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setPadding(0, (8 * dp).toInt(), 0, 0)
+        }
+        root.addView(fontLabel)
+        root.addView(SeekBar(this).apply {
+            max = 60
+            progress = prefs.keyTextScalePercent - 80
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                    val value = progress + 80
+                    prefs.keyTextScalePercent = value
+                    fontLabel.text = "Cỡ chữ trong phím: $value%"
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+        })
+
         root.addView(toggleRow("Hiển thị hàng số (1–0)", prefs.showNumberRow) { prefs.showNumberRow = it })
+        root.addView(toggleRow("Hiển thị phím Emoji cạnh phím Space", prefs.showEmojiKey) { prefs.showEmojiKey = it })
         root.addView(toggleRow("Hiển thị viền phím", prefs.showKeyBorders) { prefs.showKeyBorders = it })
         root.addView(toggleRow("Popup phóng to khi bấm phím", prefs.showKeyPopup) { prefs.showKeyPopup = it })
 
-        // Typing & Gestures
-        root.addView(sectionTitle("Gõ thông minh & Cử chỉ"))
-        root.addView(toggleRow("Gợi ý từ & từ tiếp theo (ngoại tuyến)", prefs.showSuggestions) { prefs.showSuggestions = it })
+        // Smart AI Learning & Typing
+        root.addView(sectionTitle("Gợi ý từ & Học thói quen gõ (Trên máy)"))
+        root.addView(toggleRow("Gợi ý từ & từ tiếp theo (5.200+ từ)", prefs.showSuggestions) { prefs.showSuggestions = it })
+        root.addView(toggleRow("Tự học cụm từ bạn hay gõ (AI N-gram)", prefs.smartLearningEnabled) { prefs.smartLearningEnabled = it })
+
+        val (learnedWords, learnedPhrases) = WordPredictor.getLearnedStats(this)
+        val statsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, (4 * dp).toInt(), 0, (8 * dp).toInt())
+        }
+        statsRow.addView(TextView(this).apply {
+            text = "Đã học: $learnedWords từ · $learnedPhrases liên kết cụm từ"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        statsRow.addView(Button(this).apply {
+            text = "Xóa dữ liệu học"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setOnClickListener {
+                WordPredictor.clearLearnedData(this@SettingsActivity)
+                Toast.makeText(this@SettingsActivity, "Đã xóa dữ liệu học từ cá nhân.", Toast.LENGTH_SHORT).show()
+                setContentView(buildUi())
+            }
+        })
+        root.addView(statsRow)
+
         root.addView(toggleRow("Tự động viết hoa đầu câu", prefs.autoCap) { prefs.autoCap = it })
         root.addView(toggleRow("Nhấn đúp Space để chấm câu", prefs.doubleSpacePeriod) { prefs.doubleSpacePeriod = it })
         root.addView(toggleRow("Vuốt phím Space để di chuyển con trỏ", prefs.spaceCursorSwipe) { prefs.spaceCursorSwipe = it })
@@ -345,11 +389,11 @@ class SettingsActivity : Activity() {
         }
         root.addView(hapticLabel)
         root.addView(SeekBar(this).apply {
-            max = 35
-            progress = prefs.hapticMs - 5
+            max = 31
+            progress = prefs.hapticMs - 4
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
-                    val value = progress + 5
+                    val value = progress + 4
                     prefs.hapticMs = value
                     hapticLabel.text = "Độ rung: $value ms"
                 }

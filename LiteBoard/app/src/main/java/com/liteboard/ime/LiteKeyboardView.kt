@@ -7,6 +7,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
@@ -32,12 +33,6 @@ interface KeyboardListener {
     fun onFeedback()
 }
 
-/**
- * High-performance Canvas-rendered keyboard view supporting:
- * - Signature gradient theme & luminous Spacebar accent bar
- * - Custom user photo background with adjustable dim overlay
- * - Spacebar cursor swipe & Backspace word-delete swipe
- */
 class LiteKeyboardView(
     context: Context,
     private val prefs: Prefs,
@@ -64,7 +59,7 @@ class LiteKeyboardView(
             invalidate()
         }
 
-    var enterLabel: String = "↵"
+    var enterLabel: String = ""
         set(value) {
             field = value
             invalidate()
@@ -73,16 +68,19 @@ class LiteKeyboardView(
     private data class RenderedKey(val def: KeyDef, val rect: RectF)
 
     private val renderedKeys = mutableListOf<RenderedKey>()
+    private var activePointerId = MotionEvent.INVALID_POINTER_ID
     private var pressedKey: RenderedKey? = null
     private var lastShiftTapTime = 0L
 
-    // Cached wallpaper bitmap
     private var loadedBgPath: String = ""
     private var bgBitmap: Bitmap? = null
     private val srcRect = Rect()
     private val dstRect = Rect()
 
-    // Gesture tracking
+    private val iconPath = Path()
+    private val popRect = RectF()
+    private val pillRect = RectF()
+
     private var touchDownX = 0f
     private var touchDownY = 0f
     private var spaceSwipeActive = false
@@ -97,7 +95,7 @@ class LiteKeyboardView(
             if (pressedKey?.def?.action == KeyAction.BACKSPACE && !backspaceSwipeConsumed) {
                 listener.onBackspace()
                 listener.onFeedback()
-                handler.postDelayed(this, 55L)
+                handler.postDelayed(this, 50L)
             }
         }
     }
@@ -123,7 +121,16 @@ class LiteKeyboardView(
     private val accentGradPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 1f * dp
+        strokeWidth = 0.9f * dp
+    }
+    private val iconStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 1.9f * dp
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val iconFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
     }
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textAlign = Paint.Align.CENTER
@@ -135,17 +142,10 @@ class LiteKeyboardView(
     }
     private val popupPaint = Paint(Paint.ANTI_ALIAS_FLAG)
 
-    private fun currentRows(): List<List<KeyDef>> {
-        val base = when (page) {
-            KeyboardPage.LETTERS -> KeyboardLayouts.lettersRows
-            KeyboardPage.SYMBOLS_1 -> KeyboardLayouts.symbols1Rows
-            KeyboardPage.SYMBOLS_2 -> KeyboardLayouts.symbols2Rows
-        }
-        return if (page == KeyboardPage.LETTERS && prefs.showNumberRow) {
-            listOf(KeyboardLayouts.numberRow) + base
-        } else {
-            base
-        }
+    private fun currentRows(): List<List<KeyDef>> = when (page) {
+        KeyboardPage.LETTERS -> KeyboardLayouts.lettersRows(prefs.showNumberRow, prefs.showEmojiKey)
+        KeyboardPage.SYMBOLS_1 -> KeyboardLayouts.symbols1Rows
+        KeyboardPage.SYMBOLS_2 -> KeyboardLayouts.symbols2Rows
     }
 
     fun refreshLayout() {
@@ -186,8 +186,8 @@ class LiteKeyboardView(
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val width = MeasureSpec.getSize(widthMeasureSpec)
         val rows = currentRows().size
-        val baseRowDp = if (rows >= 5) 44f else 52f
-        val scaledHeight = (rows * baseRowDp * dp * (prefs.heightPercent / 100f) + 14f * dp).toInt()
+        val baseRowDp = if (rows >= 5) 46f else 54f
+        val scaledHeight = (rows * baseRowDp * dp * (prefs.heightPercent / 100f) + 22f * dp).toInt()
         setMeasuredDimension(width, scaledHeight)
     }
 
@@ -202,10 +202,11 @@ class LiteKeyboardView(
         if (width <= 0 || height <= 0) return
 
         val rows = currentRows()
-        val padH = 4f * dp
-        val padV = 6f * dp
-        val gapX = 4.5f * dp
-        val gapY = 6f * dp
+        val padH = 5f * dp
+        val padTop = 7f * dp
+        val padBottom = 10f * dp
+        val gapX = 5.5f * dp
+        val gapY = 9f * dp
 
         val totalUsableW = width - padH * 2
         val boardW: Float
@@ -225,18 +226,18 @@ class LiteKeyboardView(
             }
         }
 
-        val rowH = (height - padV * 2 - gapY * (rows.size - 1)) / rows.size
+        val rowH = (height - padTop - padBottom - gapY * (rows.size - 1)) / rows.size
 
         for (rIdx in rows.indices) {
             val row = rows[rIdx]
             val totalWeight = row.sumOf { it.weight.toDouble() }.toFloat()
             val isStaggeredRow = (page == KeyboardPage.LETTERS && row.size == 9)
-            val rowInset = if (isStaggeredRow) boardW * 0.045f else 0f
+            val rowInset = if (isStaggeredRow) boardW * 0.05f else 0f
             val rowW = boardW - rowInset * 2
             val availableW = rowW - gapX * (row.size - 1)
 
             var curX = startX + rowInset
-            val top = padV + rIdx * (rowH + gapY)
+            val top = padTop + rIdx * (rowH + gapY)
 
             for (key in row) {
                 val keyW = availableW * (key.weight / totalWeight)
@@ -256,7 +257,6 @@ class LiteKeyboardView(
         val bmp = bgBitmap
         val hasPhoto = bmp != null && !bmp.isRecycled
         if (hasPhoto && bmp != null) {
-            // Center-crop custom photo background
             val vw = width.toFloat()
             val vh = height.toFloat()
             val bw = bmp.width.toFloat()
@@ -270,7 +270,6 @@ class LiteKeyboardView(
             dstRect.set(0, 0, width, height)
             canvas.drawBitmap(bmp, srcRect, dstRect, null)
 
-            // Adjustable dark scrim so keys stay legible
             val scrimAlpha = (prefs.bgDimPercent * 255 / 100).coerceIn(50, 225)
             dimPaint.color = Color.argb(scrimAlpha, 0, 0, 0)
             canvas.drawRect(0f, 0f, vw, vh, dimPaint)
@@ -278,12 +277,14 @@ class LiteKeyboardView(
             canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), bgPaint)
         }
 
-        val radius = 7.5f * dp
+        val keyScale = prefs.keyTextScalePercent / 100f
         val showBorders = prefs.showKeyBorders
 
         for (item in renderedKeys) {
             val isPressed = item == pressedKey
             val action = item.def.action
+            val isPillKey = action == KeyAction.ENTER || action == KeyAction.SWITCH_SYMBOLS || action == KeyAction.SWITCH_LETTERS
+            val radius = if (isPillKey) item.rect.height() * 0.45f else 8.5f * dp
 
             val useGradientAccent = !isPressed &&
                 (action == KeyAction.ENTER || (action == KeyAction.SHIFT && shiftState != ShiftState.OFF)) &&
@@ -316,73 +317,161 @@ class LiteKeyboardView(
                 canvas.drawRoundRect(item.rect, radius, radius, borderPaint)
             }
 
-            // Signature luminous accent pill under Spacebar label
             if (palette.isSignature && action == KeyAction.SPACE) {
-                val barW = item.rect.width() * 0.28f
+                val barW = item.rect.width() * 0.24f
                 val barH = 2.2f * dp
                 val barLeft = item.rect.centerX() - barW / 2f
                 val barTop = item.rect.bottom - 5.5f * dp
+                pillRect.set(barLeft, barTop, barLeft + barW, barTop + barH)
                 accentGradPaint.shader = LinearGradient(
                     barLeft, barTop, barLeft + barW, barTop,
                     palette.accentBg, palette.accentEnd, Shader.TileMode.CLAMP
                 )
-                canvas.drawRoundRect(
-                    RectF(barLeft, barTop, barLeft + barW, barTop + barH),
-                    barH, barH, accentGradPaint
-                )
+                canvas.drawRoundRect(pillRect, barH, barH, accentGradPaint)
             }
 
-            val label = resolveLabel(item.def)
-            textPaint.color = when {
+            val fgColor = when {
                 action == KeyAction.ENTER -> palette.accentText
                 action == KeyAction.SHIFT && shiftState != ShiftState.OFF -> palette.accentText
                 hasPhoto -> 0xFFFFFFFF.toInt()
                 else -> palette.keyText
             }
-            textPaint.textSize = when {
-                action == KeyAction.SPACE -> 12.5f * dp
-                label.length > 2 -> 13.5f * dp
-                else -> 19f * dp
-            }
 
-            val textY = item.rect.centerY() - (textPaint.descent() + textPaint.ascent()) / 2f
-            canvas.drawText(label, item.rect.centerX(), textY, textPaint)
+            when (action) {
+                KeyAction.SHIFT -> drawShiftIcon(canvas, item.rect, fgColor)
+                KeyAction.BACKSPACE -> drawBackspaceIcon(canvas, item.rect, fgColor)
+                KeyAction.EMOJI -> drawEmojiIcon(canvas, item.rect, fgColor)
+                KeyAction.ENTER -> {
+                    if (enterLabel.isEmpty()) {
+                        drawEnterIcon(canvas, item.rect, fgColor)
+                    } else {
+                        textPaint.color = fgColor
+                        textPaint.textSize = 14f * dp * keyScale.coerceAtMost(1.15f)
+                        val textY = item.rect.centerY() - (textPaint.descent() + textPaint.ascent()) / 2f
+                        canvas.drawText(enterLabel, item.rect.centerX(), textY, textPaint)
+                    }
+                }
+                else -> {
+                    val label = resolveLabel(item.def)
+                    textPaint.color = fgColor
+                    textPaint.textSize = when {
+                        action == KeyAction.SPACE -> 13f * dp
+                        label.length > 2 -> 14f * dp
+                        else -> 21f * dp * keyScale
+                    }
+                    val textY = item.rect.centerY() - (textPaint.descent() + textPaint.ascent()) / 2f
+                    canvas.drawText(label, item.rect.centerX(), textY, textPaint)
+                }
+            }
 
             val alt = item.def.altChar
             if (alt != null && page == KeyboardPage.LETTERS && !(prefs.showNumberRow && alt[0].isDigit())) {
                 hintPaint.color = if (hasPhoto) 0xCCFFFFFF.toInt() else palette.hintText
-                canvas.drawText(alt, item.rect.right - 4f * dp, item.rect.top + 11f * dp, hintPaint)
+                canvas.drawText(alt, item.rect.right - 4.5f * dp, item.rect.top + 11.5f * dp, hintPaint)
             }
         }
 
-        // Floating key popup preview
         val active = pressedKey
         if (prefs.showKeyPopup && active != null && active.def.action == KeyAction.CHAR) {
             val popW = active.rect.width() * 1.25f
             val popH = active.rect.height() * 1.15f
             val cx = active.rect.centerX().coerceIn(popW / 2f + 2f * dp, width - popW / 2f - 2f * dp)
-            val bottom = active.rect.top - 4f * dp
+            val bottom = active.rect.top - 5f * dp
             val top = (bottom - popH).coerceAtLeast(2f * dp)
-            val popRect = RectF(cx - popW / 2f, top, cx + popW / 2f, top + popH)
+            popRect.set(cx - popW / 2f, top, cx + popW / 2f, top + popH)
 
             popupPaint.color = palette.popupBg
-            canvas.drawRoundRect(popRect, 9f * dp, 9f * dp, popupPaint)
+            canvas.drawRoundRect(popRect, 10f * dp, 10f * dp, popupPaint)
 
             textPaint.color = palette.keyText
-            textPaint.textSize = 24f * dp
+            textPaint.textSize = 25f * dp * keyScale
             val popY = popRect.centerY() - (textPaint.descent() + textPaint.ascent()) / 2f
             canvas.drawText(resolveLabel(active.def), popRect.centerX(), popY, textPaint)
         }
     }
 
-    private fun resolveLabel(def: KeyDef): String = when (def.action) {
-        KeyAction.ENTER -> enterLabel
-        KeyAction.SPACE -> prefs.vietnameseMode.label
-        KeyAction.SHIFT -> when (shiftState) {
-            ShiftState.OFF -> "⇧"
-            ShiftState.ONCE -> "⬆"
-            ShiftState.CAPS_LOCK -> "⇪"
+    private fun drawShiftIcon(canvas: Canvas, rect: RectF, color: Int) {
+        val cx = rect.centerX()
+        val cy = rect.centerY()
+        val s = 7.5f * dp
+        iconPath.reset()
+        iconPath.moveTo(cx, cy - s)
+        iconPath.lineTo(cx + s, cy + 0.5f * dp)
+        iconPath.lineTo(cx + s * 0.45f, cy + 0.5f * dp)
+        iconPath.lineTo(cx + s * 0.45f, cy + s * 0.85f)
+        iconPath.lineTo(cx - s * 0.45f, cy + s * 0.85f)
+        iconPath.lineTo(cx - s * 0.45f, cy + 0.5f * dp)
+        iconPath.lineTo(cx - s, cy + 0.5f * dp)
+        iconPath.close()
+
+        if (shiftState == ShiftState.OFF) {
+            iconStrokePaint.color = color
+            canvas.drawPath(iconPath, iconStrokePaint)
+        } else {
+            iconFillPaint.color = color
+            canvas.drawPath(iconPath, iconFillPaint)
+            if (shiftState == ShiftState.CAPS_LOCK) {
+                iconStrokePaint.color = color
+                canvas.drawLine(cx - s * 0.6f, cy + s * 1.25f, cx + s * 0.6f, cy + s * 1.25f, iconStrokePaint)
+            }
         }
+    }
+
+    private fun drawBackspaceIcon(canvas: Canvas, rect: RectF, color: Int) {
+        val cx = rect.centerX()
+        val cy = rect.centerY()
+        val w = 9.5f * dp
+        val h = 6.5f * dp
+        iconStrokePaint.color = color
+
+        iconPath.reset()
+        iconPath.moveTo(cx - w, cy)
+        iconPath.lineTo(cx - w * 0.45f, cy - h)
+        iconPath.lineTo(cx + w * 0.9f, cy - h)
+        iconPath.lineTo(cx + w * 0.9f, cy + h)
+        iconPath.lineTo(cx - w * 0.45f, cy + h)
+        iconPath.close()
+        canvas.drawPath(iconPath, iconStrokePaint)
+
+        val xSize = 3f * dp
+        val xCenter = cx + 1.8f * dp
+        canvas.drawLine(xCenter - xSize, cy - xSize, xCenter + xSize, cy + xSize, iconStrokePaint)
+        canvas.drawLine(xCenter + xSize, cy - xSize, xCenter - xSize, cy + xSize, iconStrokePaint)
+    }
+
+    private fun drawEnterIcon(canvas: Canvas, rect: RectF, color: Int) {
+        val cx = rect.centerX()
+        val cy = rect.centerY()
+        iconStrokePaint.color = color
+
+        iconPath.reset()
+        iconPath.moveTo(cx + 6.5f * dp, cy - 4.5f * dp)
+        iconPath.lineTo(cx + 6.5f * dp, cy + 1.5f * dp)
+        iconPath.lineTo(cx - 6.5f * dp, cy + 1.5f * dp)
+        canvas.drawPath(iconPath, iconStrokePaint)
+
+        iconPath.reset()
+        iconPath.moveTo(cx - 2.5f * dp, cy - 2.5f * dp)
+        iconPath.lineTo(cx - 6.5f * dp, cy + 1.5f * dp)
+        iconPath.lineTo(cx - 2.5f * dp, cy + 5.5f * dp)
+        canvas.drawPath(iconPath, iconStrokePaint)
+    }
+
+    private fun drawEmojiIcon(canvas: Canvas, rect: RectF, color: Int) {
+        val cx = rect.centerX()
+        val cy = rect.centerY()
+        val r = 8.5f * dp
+        iconStrokePaint.color = color
+        iconFillPaint.color = color
+        canvas.drawCircle(cx, cy, r, iconStrokePaint)
+        canvas.drawCircle(cx - 3f * dp, cy - 2f * dp, 1.3f * dp, iconFillPaint)
+        canvas.drawCircle(cx + 3f * dp, cy - 2f * dp, 1.3f * dp, iconFillPaint)
+        pillRect.set(cx - 4.5f * dp, cy - 2f * dp, cx + 4.5f * dp, cy + 4.5f * dp)
+        canvas.drawArc(pillRect, 20f, 140f, false, iconStrokePaint)
+    }
+
+    private fun resolveLabel(def: KeyDef): String = when (def.action) {
+        KeyAction.SPACE -> prefs.vietnameseMode.label
         KeyAction.CHAR -> {
             if (page == KeyboardPage.LETTERS && shiftState != ShiftState.OFF && def.label.length == 1) {
                 def.label.uppercase()
@@ -394,7 +483,9 @@ class LiteKeyboardView(
     }
 
     private fun findKeyAt(x: Float, y: Float): RenderedKey? {
-        renderedKeys.firstOrNull { it.rect.contains(x, y) }?.let { return it }
+        for (k in renderedKeys) {
+            if (k.rect.contains(x, y)) return k
+        }
         return renderedKeys.minByOrNull {
             val dx = it.rect.centerX() - x
             val dy = it.rect.centerY() - y
@@ -405,37 +496,40 @@ class LiteKeyboardView(
     override fun onTouchEvent(event: MotionEvent): Boolean {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                touchDownX = event.x
-                touchDownY = event.y
-                spaceSwipeActive = false
-                spaceSwipeAccum = 0f
-                backspaceSwipeConsumed = false
-                longPressTriggered = false
+                startKeyPress(event.getPointerId(0), event.x, event.y)
+                return true
+            }
 
-                pressedKey = findKeyAt(event.x, event.y)
-                if (pressedKey != null) {
-                    listener.onFeedback()
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                val prev = pressedKey
+                if (prev != null && !longPressTriggered && !spaceSwipeActive && !backspaceSwipeConsumed) {
                     handler.removeCallbacks(longPressRunnable)
-                    handler.postDelayed(longPressRunnable, 380L)
-                    invalidate()
+                    handler.removeCallbacks(repeatBackspaceRunnable)
+                    dispatchKey(prev.def)
                 }
+                val idx = event.actionIndex
+                startKeyPress(event.getPointerId(idx), event.getX(idx), event.getY(idx))
                 return true
             }
 
             MotionEvent.ACTION_MOVE -> {
+                val ptrIdx = event.findPointerIndex(activePointerId)
+                if (ptrIdx < 0) return true
+                val curX = event.getX(ptrIdx)
+                val curY = event.getY(ptrIdx)
                 val active = pressedKey ?: return true
-                val dx = event.x - touchDownX
-                val dy = event.y - touchDownY
+                val dx = curX - touchDownX
+                val dy = curY - touchDownY
 
                 if (active.def.action == KeyAction.SPACE && prefs.spaceCursorSwipe) {
-                    val step = 14f * dp
+                    val step = 13f * dp
                     if (!spaceSwipeActive && abs(dx) > step) {
                         spaceSwipeActive = true
                         handler.removeCallbacks(longPressRunnable)
                     }
                     if (spaceSwipeActive) {
-                        spaceSwipeAccum += (event.x - touchDownX)
-                        touchDownX = event.x
+                        spaceSwipeAccum += (curX - touchDownX)
+                        touchDownX = curX
                         while (spaceSwipeAccum >= step) {
                             listener.onCursorMove(1)
                             spaceSwipeAccum -= step
@@ -448,7 +542,7 @@ class LiteKeyboardView(
                     }
                 }
 
-                if (active.def.action == KeyAction.BACKSPACE && !backspaceSwipeConsumed && dx < -36f * dp && abs(dy) < 40f * dp) {
+                if (active.def.action == KeyAction.BACKSPACE && !backspaceSwipeConsumed && dx < -34f * dp && abs(dy) < 42f * dp) {
                     backspaceSwipeConsumed = true
                     handler.removeCallbacks(longPressRunnable)
                     handler.removeCallbacks(repeatBackspaceRunnable)
@@ -458,40 +552,73 @@ class LiteKeyboardView(
                 }
 
                 if (!spaceSwipeActive && !backspaceSwipeConsumed && !longPressTriggered) {
-                    val hovered = findKeyAt(event.x, event.y)
+                    val hovered = findKeyAt(curX, curY)
                     if (hovered != null && hovered != pressedKey) {
                         pressedKey = hovered
                         handler.removeCallbacks(longPressRunnable)
                         handler.removeCallbacks(repeatBackspaceRunnable)
-                        handler.postDelayed(longPressRunnable, 380L)
+                        handler.postDelayed(longPressRunnable, 360L)
                         invalidate()
                     }
                 }
                 return true
             }
 
-            MotionEvent.ACTION_UP -> {
-                handler.removeCallbacks(longPressRunnable)
-                handler.removeCallbacks(repeatBackspaceRunnable)
-                val active = pressedKey
-                pressedKey = null
-                invalidate()
-
-                if (active != null && !longPressTriggered && !spaceSwipeActive && !backspaceSwipeConsumed) {
-                    dispatchKey(active.def)
+            MotionEvent.ACTION_POINTER_UP -> {
+                val liftedId = event.getPointerId(event.actionIndex)
+                if (liftedId == activePointerId) {
+                    finishKeyPress()
                 }
+                return true
+            }
+
+            MotionEvent.ACTION_UP -> {
+                finishKeyPress()
                 return true
             }
 
             MotionEvent.ACTION_CANCEL -> {
                 handler.removeCallbacks(longPressRunnable)
                 handler.removeCallbacks(repeatBackspaceRunnable)
+                activePointerId = MotionEvent.INVALID_POINTER_ID
                 pressedKey = null
                 invalidate()
                 return true
             }
         }
         return super.onTouchEvent(event)
+    }
+
+    private fun startKeyPress(pointerId: Int, x: Float, y: Float) {
+        activePointerId = pointerId
+        touchDownX = x
+        touchDownY = y
+        spaceSwipeActive = false
+        spaceSwipeAccum = 0f
+        backspaceSwipeConsumed = false
+        longPressTriggered = false
+
+        pressedKey = findKeyAt(x, y)
+        if (pressedKey != null) {
+            listener.onFeedback()
+            handler.removeCallbacks(longPressRunnable)
+            handler.removeCallbacks(repeatBackspaceRunnable)
+            handler.postDelayed(longPressRunnable, 360L)
+            invalidate()
+        }
+    }
+
+    private fun finishKeyPress() {
+        handler.removeCallbacks(longPressRunnable)
+        handler.removeCallbacks(repeatBackspaceRunnable)
+        val active = pressedKey
+        activePointerId = MotionEvent.INVALID_POINTER_ID
+        pressedKey = null
+        invalidate()
+
+        if (active != null && !longPressTriggered && !spaceSwipeActive && !backspaceSwipeConsumed) {
+            dispatchKey(active.def)
+        }
     }
 
     private fun dispatchKey(def: KeyDef) {

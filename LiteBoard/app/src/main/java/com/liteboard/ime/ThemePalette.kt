@@ -21,7 +21,6 @@ data class ThemePalette(
 
 object ThemeRegistry {
     val themes: List<ThemePalette> = listOf(
-        // Exclusive signature LiteBoard theme: Obsidian Mint–Cobalt Prism
         ThemePalette(
             id = "liteboard_signature",
             name = "✦ LiteBoard Signature",
@@ -29,15 +28,15 @@ object ThemeRegistry {
             backgroundEnd = 0xFF101C2B.toInt(),
             toolbarBg = 0xFF070C14.toInt(),
             keyBg = 0xFF152232.toInt(),
-            keyPressedBg = 0xFF1F364C.toInt(),
+            keyPressedBg = 0xFF213A52.toInt(),
             specialKeyBg = 0xFF101A27.toInt(),
             accentBg = 0xFF14B8A6.toInt(),
             accentEnd = 0xFF0EA5E9.toInt(),
             keyText = 0xFFF1F5F9.toInt(),
             hintText = 0xFF5EEAD4.toInt(),
             accentText = 0xFF042029.toInt(),
-            keyBorder = 0xFF1F3B4D.toInt(),
-            popupBg = 0xFF193246.toInt(),
+            keyBorder = 0xFF1E3748.toInt(),
+            popupBg = 0xFF1C354A.toInt(),
             isSignature = true
         ),
         ThemePalette(
@@ -46,8 +45,8 @@ object ThemeRegistry {
             background = 0xFF1B1C1F.toInt(),
             backgroundEnd = 0xFF1B1C1F.toInt(),
             toolbarBg = 0xFF151619.toInt(),
-            keyBg = 0xFF2D2F34.toInt(),
-            keyPressedBg = 0xFF434750.toInt(),
+            keyBg = 0xFF2E3035.toInt(),
+            keyPressedBg = 0xFF454952.toInt(),
             specialKeyBg = 0xFF24262B.toInt(),
             accentBg = 0xFF1A73E8.toInt(),
             accentEnd = 0xFF1A73E8.toInt(),
@@ -79,16 +78,16 @@ object ThemeRegistry {
             name = "AMOLED Đen tuyền",
             background = 0xFF000000.toInt(),
             backgroundEnd = 0xFF000000.toInt(),
-            toolbarBg = 0xFF060606.toInt(),
-            keyBg = 0xFF141414.toInt(),
-            keyPressedBg = 0xFF292929.toInt(),
+            toolbarBg = 0xFF050505.toInt(),
+            keyBg = 0xFF151515.toInt(),
+            keyPressedBg = 0xFF2B2B2B.toInt(),
             specialKeyBg = 0xFF0E0E0E.toInt(),
             accentBg = 0xFF10B981.toInt(),
             accentEnd = 0xFF10B981.toInt(),
             keyText = 0xFFF5F5F5.toInt(),
             hintText = 0xFF8A8A8A.toInt(),
             accentText = 0xFF000000.toInt(),
-            keyBorder = 0xFF222222.toInt(),
+            keyBorder = 0xFF232323.toInt(),
             popupBg = 0xFF262626.toInt()
         ),
         ThemePalette(
