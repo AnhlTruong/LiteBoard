@@ -25,14 +25,20 @@ jobs:
           gradle-version: '8.10.2'
 
       - name: Build Release & Debug APKs
+        env:
+          KEYSTORE_B64: ${{ secrets.LITEBOARD_KEYSTORE_BASE64 }}
         run: |
           if [ -f "LiteBoard/settings.gradle.kts" ]; then cd LiteBoard; fi
-          keytool -genkeypair -v \
-            -keystore app/liteboard-release.jks \
-            -alias liteboard \
-            -keyalg RSA -keysize 2048 -validity 10000 \
-            -storepass liteboard123 -keypass liteboard123 \
-            -dname "CN=LiteBoard, OU=IME, O=LiteBoard, L=HCM, S=VN, C=VN"
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 --decode > app/liteboard-release.jks
+          elif [ ! -f "app/liteboard-release.jks" ]; then
+            keytool -genkeypair -v \
+              -keystore app/liteboard-release.jks \
+              -alias liteboard \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass liteboard123 -keypass liteboard123 \
+              -dname "CN=LiteBoard, OU=IME, O=LiteBoard, L=HCM, S=VN, C=VN"
+          fi
           gradle assembleRelease assembleDebug --stacktrace
 
       - name: Upload Release APK (Ultra-light R8 minified)

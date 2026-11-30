@@ -6,6 +6,5 @@ app/build/
 build/
 *.apk
 *.aab
-*.jks
 *.keystore
 .DS_Store

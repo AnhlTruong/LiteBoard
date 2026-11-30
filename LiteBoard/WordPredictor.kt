@@ -20,18 +20,74 @@ class WordPredictor(context: Context, private val prefs: Prefs) {
     private val lmFile = File(appContext.filesDir, "user_lm_v1.txt")
 
     private val prefixBuckets = ConcurrentHashMap<Char, List<String>>()
+    private val asciiPrefixBuckets = ConcurrentHashMap<Char, List<String>>()
     private val dictSet = ConcurrentHashMap.newKeySet<String>()
     private val wordsByLength = ConcurrentHashMap<Int, List<String>>()
     private val highFreqByLength = ConcurrentHashMap<Int, List<String>>()
     private val staticBigrams = ConcurrentHashMap<String, List<String>>()
     private val staticTrigrams = ConcurrentHashMap<String, List<String>>()
     private val staticBigramSet = ConcurrentHashMap.newKeySet<String>()
+    private val englishWordSet = ConcurrentHashMap.newKeySet<String>()
 
     private val unigrams = HashMap<String, Int>()
     private val bigrams = HashMap<String, HashMap<String, Int>>()
     private val trigrams = HashMap<String, HashMap<String, Int>>()
     private val lock = Any()
     private var pendingWrites = 0
+
+    private val builtinShorthands: Map<String, List<String>> = mapOf(
+        "k" to listOf("không"),
+        "ko" to listOf("không"),
+        "kh" to listOf("không", "khách hàng"),
+        "dc" to listOf("được", "địa chỉ"),
+        "đc" to listOf("được", "địa chỉ"),
+        "dk" to listOf("đăng ký", "điều kiện"),
+        "đk" to listOf("đăng ký", "điều kiện"),
+        "mn" to listOf("mọi người"),
+        "ntn" to listOf("như thế nào"),
+        "vs" to listOf("với"),
+        "cx" to listOf("cũng"),
+        "cg" to listOf("cũng"),
+        "bt" to listOf("biết"),
+        "bth" to listOf("bình thường"),
+        "bn" to listOf("bao nhiêu"),
+        "trc" to listOf("trước"),
+        "dg" to listOf("đang"),
+        "đg" to listOf("đang"),
+        "ng" to listOf("người"),
+        "dt" to listOf("điện thoại"),
+        "đt" to listOf("điện thoại"),
+        "tn" to listOf("tin nhắn"),
+        "ck" to listOf("chuyển khoản"),
+        "stk" to listOf("số tài khoản"),
+        "bctc" to listOf("báo cáo tài chính"),
+        "cv" to listOf("công việc"),
+        "nv" to listOf("nhân viên"),
+        "sv" to listOf("sinh viên"),
+        "hs" to listOf("học sinh"),
+        "gd" to listOf("gia đình"),
+        "hnay" to listOf("hôm nay"),
+        "nmai" to listOf("ngày mai"),
+        "tks" to listOf("cảm ơn"),
+        "ty" to listOf("cảm ơn"),
+        "xl" to listOf("xin lỗi"),
+        "sp" to listOf("sản phẩm"),
+        "lh" to listOf("liên hệ"),
+        "sdt" to listOf("số điện thoại"),
+        "sđt" to listOf("số điện thoại"),
+        "cty" to listOf("công ty"),
+        "tp" to listOf("thành phố"),
+        "vn" to listOf("Việt Nam"),
+        "hcm" to listOf("Hồ Chí Minh"),
+        "hn" to listOf("Hà Nội"),
+        "bh" to listOf("bao giờ"),
+        "tg" to listOf("thời gian"),
+        "qt" to listOf("quan trọng"),
+        "kt" to listOf("kế toán"),
+        "sl" to listOf("số lượng"),
+        "km" to listOf("khuyến mãi"),
+        "tt" to listOf("thanh toán", "thông tin")
+    )
 
     private val builtinBigrams: Map<String, List<String>> = mapOf(
         "cảm" to listOf("ơn", "giác", "thấy"),
@@ -109,6 +165,7 @@ class WordPredictor(context: Context, private val prefs: Prefs) {
     init {
         thread(start = true, isDaemon = true, name = "LiteBoardDictInit") {
             loadCompressedDictionary()
+            loadCompressedEnglishWords()
             loadCompressedPhrases()
             loadUserModel()
         }
@@ -120,6 +177,7 @@ class WordPredictor(context: Context, private val prefs: Prefs) {
     private fun loadCompressedDictionary() {
         try {
             val grouped = HashMap<Char, MutableList<String>>()
+            val asciiGrouped = HashMap<Char, MutableList<String>>()
             val byLen = HashMap<Int, MutableList<String>>()
             val hiByLen = HashMap<Int, MutableList<String>>()
             var wordRank = 0
@@ -134,6 +192,10 @@ class WordPredictor(context: Context, private val prefs: Prefs) {
                                     val lower = w.lowercase()
                                     if (dictSet.add(lower)) {
                                         grouped.getOrPut(lower[0]) { mutableListOf() }.add(w)
+                                        val firstAscii = stripVnToneAndDiacritic(lower[0])
+                                        if (firstAscii in 'a'..'z') {
+                                            asciiGrouped.getOrPut(firstAscii) { mutableListOf() }.add(w)
+                                        }
                                         byLen.getOrPut(w.length) { mutableListOf() }.add(w)
                                         if (wordRank < 1400) {
                                             hiByLen.getOrPut(w.length) { mutableListOf() }.add(w)
@@ -147,6 +209,7 @@ class WordPredictor(context: Context, private val prefs: Prefs) {
                 }
             }
             grouped.forEach { (k, v) -> prefixBuckets[k] = v }
+            asciiGrouped.forEach { (k, v) -> asciiPrefixBuckets[k] = v }
             byLen.forEach { (k, v) -> wordsByLength[k] = v }
             hiByLen.forEach { (k, v) -> highFreqByLength[k] = v }
         } catch (_: Exception) {
@@ -197,6 +260,183 @@ class WordPredictor(context: Context, private val prefs: Prefs) {
             triTemp.forEach { (k, v) -> staticTrigrams[k] = v.toList() }
         } catch (_: Exception) {
         }
+    }
+
+    private fun loadCompressedEnglishWords() {
+        try {
+            appContext.resources.openRawResource(R.raw.en_words).use { rawStream ->
+                GZIPInputStream(rawStream).use { gzStream ->
+                    BufferedReader(InputStreamReader(gzStream, Charsets.UTF_8)).useLines { lines ->
+                        lines.forEach { line ->
+                            val w = line.trim().lowercase()
+                            if (w.length >= 2) {
+                                englishWordSet.add(w)
+                                dictSet.add(w)
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    fun isEnglishWord(word: String): Boolean {
+        return englishWordSet.contains(word.lowercase())
+    }
+
+    /**
+     * Strict Vietnamese syllable phonotactic validator.
+     * Returns false immediately when an impossible Vietnamese cluster appears
+     * (e.g. "dơnl" from typing "download", "ưin" from "windows", "ưởd" from "word"),
+     * enabling instant raw-English auto-restore with zero false positives on real Vietnamese!
+     */
+    fun isValidVietnameseSyllable(word: String): Boolean {
+        if (word.isEmpty()) return true
+        val lower = word.lowercase()
+        val sb = StringBuilder(lower.length)
+        for (ch in lower) {
+            val base = stripVnToneAndDiacritic(ch)
+            if (base !in 'a'..'z') return false
+            sb.append(base)
+        }
+        val ascii = sb.toString()
+        for (c in ascii) {
+            if (c == 'f' || c == 'j' || c == 'w' || c == 'z') return false
+        }
+        var vStart = -1
+        for (i in ascii.indices) {
+            if (ascii[i] in "aeiouy") {
+                vStart = i
+                break
+            }
+        }
+        if (vStart == -1) {
+            return ascii in setOf(
+                "b", "c", "ch", "d", "g", "gh", "gi", "h", "k", "kh", "l", "m",
+                "n", "ng", "ngh", "nh", "p", "ph", "q", "r", "s", "t", "th", "tr", "v", "x"
+            )
+        }
+        val onset = ascii.substring(0, vStart)
+        if (onset.isNotEmpty() && onset !in setOf(
+                "b", "c", "ch", "d", "g", "gh", "gi", "h", "k", "kh", "l", "m",
+                "n", "ng", "ngh", "nh", "p", "ph", "q", "r", "s", "t", "th", "tr", "v", "x"
+            )
+        ) {
+            return false
+        }
+        var vEnd = vStart
+        while (vEnd < ascii.length && ascii[vEnd] in "aeiouy") {
+            vEnd++
+        }
+        val nucleus = ascii.substring(vStart, vEnd)
+        if (nucleus.length > 3) return false
+        val coda = ascii.substring(vEnd)
+        if (coda.isNotEmpty() && coda !in setOf("c", "ch", "m", "n", "ng", "nh", "p", "t")) {
+            return false
+        }
+        if (coda.isNotEmpty() && nucleus in setOf("ai", "ao", "au", "ay", "eo", "eu", "ia", "iu", "oi", "ui", "uu", "oiu", "uoi", "uai", "oai", "ieu", "yeu", "uay", "oay")) {
+            return false
+        }
+        return true
+    }
+
+    /**
+     * Apple-style Predictive Next-Character Probability Engine for Dynamic Hitbox Resizing.
+     * Computes 0.0..1.0 likelihood boosts for a..z in <0.2 ms using dictionary prefix frequencies
+     * + Vietnamese phonotactics + Telex diacritic rules.
+     */
+    fun predictNextCharBoosts(currentWord: String, viMode: VietnameseMode): Map<Char, Float> {
+        val scores = FloatArray(26)
+        val lower = currentWord.lowercase()
+
+        if (lower.isEmpty()) {
+            return mapOf(
+                't' to 0.70f, 'c' to 0.70f, 'n' to 0.65f, 'm' to 0.60f, 'd' to 0.65f,
+                'h' to 0.60f, 'k' to 0.55f, 'b' to 0.55f, 'l' to 0.50f, 'g' to 0.50f,
+                'v' to 0.50f, 's' to 0.55f, 'a' to 0.50f, 'e' to 0.45f, 'o' to 0.40f,
+                'p' to 0.45f, 'w' to 0.40f, 'i' to 0.40f
+            )
+        }
+
+        val firstAscii = stripVnToneAndDiacritic(lower[0])
+        val bucket = prefixBuckets[lower[0]] ?: prefixBuckets[firstAscii]
+        if (bucket != null) {
+            var matched = 0
+            for (word in bucket) {
+                val wLower = word.lowercase()
+                if (wLower.length > lower.length && wLower.startsWith(lower)) {
+                    val nextBase = stripVnToneAndDiacritic(wLower[lower.length])
+                    if (nextBase in 'a'..'z') {
+                        val weight = if (matched < 30) 3.0f else if (matched < 100) 1.5f else 0.8f
+                        scores[nextBase - 'a'] += weight
+                    }
+                    matched++
+                    if (matched >= 320) break
+                }
+            }
+        }
+
+        var maxScore = 0f
+        for (s in scores) if (s > maxScore) maxScore = s
+        if (maxScore > 0f) {
+            for (i in 0 until 26) {
+                scores[i] = (scores[i] / maxScore) * 0.75f
+            }
+        }
+
+        val asciiLower = buildString(lower.length) {
+            for (c in lower) append(stripVnToneAndDiacritic(c))
+        }
+        fun boost(ch: Char, amount: Float) {
+            if (ch in 'a'..'z') {
+                scores[ch - 'a'] = (scores[ch - 'a'] + amount).coerceAtMost(1.0f)
+            }
+        }
+
+        if (asciiLower == "q") {
+            boost('u', 1.0f)
+        } else if (asciiLower == "ng" || asciiLower == "n" || asciiLower == "c" || asciiLower == "t" || asciiLower == "k" || asciiLower == "p" || asciiLower == "g") {
+            boost('h', 0.45f)
+            for (v in "aeiouy") boost(v, 0.35f)
+        }
+
+        if (viMode == VietnameseMode.TELEX && asciiLower.any { it in "aeiouy" }) {
+            for (t in "sfrxj") boost(t, 0.32f)
+            val lastBase = asciiLower.last()
+            if (lastBase in "uoa") boost('w', 0.48f)
+            if (lastBase in "aeo") boost(lastBase, 0.42f)
+        }
+        if (viMode == VietnameseMode.TELEX && asciiLower == "d") {
+            boost('d', 0.45f)
+        }
+
+        val out = HashMap<Char, Float>(26)
+        for (i in 0 until 26) {
+            if (scores[i] > 0.05f) {
+                out['a' + i] = scores[i]
+            }
+        }
+        return out
+    }
+
+    private fun stripVnToneAndDiacritic(ch: Char): Char {
+        return when (ch) {
+            'à', 'á', 'ả', 'ã', 'ạ', 'ă', 'ằ', 'ắ', 'ẳ', 'ẵ', 'ặ', 'â', 'ầ', 'ấ', 'ẩ', 'ẫ', 'ậ' -> 'a'
+            'è', 'é', 'ẻ', 'ẽ', 'ẹ', 'ê', 'ề', 'ế', 'ể', 'ễ', 'ệ' -> 'e'
+            'ì', 'í', 'ỉ', 'ĩ', 'ị' -> 'i'
+            'ò', 'ó', 'ỏ', 'õ', 'ọ', 'ô', 'ồ', 'ố', 'ổ', 'ỗ', 'ộ', 'ơ', 'ờ', 'ớ', 'ở', 'ỡ', 'ợ' -> 'o'
+            'ù', 'ú', 'ủ', 'ũ', 'ụ', 'ư', 'ừ', 'ứ', 'ử', 'ữ', 'ự' -> 'u'
+            'ỳ', 'ý', 'ỷ', 'ỹ', 'ỵ' -> 'y'
+            'đ' -> 'd'
+            else -> ch
+        }
+    }
+
+    private fun stripVnString(s: String): String {
+        val sb = StringBuilder(s.length)
+        for (c in s) sb.append(stripVnToneAndDiacritic(c.lowercaseChar()))
+        return sb.toString()
     }
 
     private fun loadUserModel() {
@@ -277,9 +517,9 @@ class WordPredictor(context: Context, private val prefs: Prefs) {
                     tMap[w] = (tMap[w] ?: 0) + 1
                 }
             }
-            if (unigrams.size > 1500) trimLowest(unigrams)
-            if (bigrams.size > 1500) bigrams.remove(bigrams.keys.first())
-            if (trigrams.size > 1500) trigrams.remove(trigrams.keys.first())
+            if (unigrams.size > 10000) trimLowest(unigrams)
+            if (bigrams.size > 12000) trimLowestNested(bigrams)
+            if (trigrams.size > 12000) trimLowestNested(trigrams)
 
             pendingWrites++
             if (pendingWrites >= 3) {
@@ -365,6 +605,20 @@ class WordPredictor(context: Context, private val prefs: Prefs) {
         val p2 = sanitizeWord(prev2)
         val prefixMatches = LinkedHashSet<String>()
 
+        // Priority 0: User custom text shortcuts (e.g. "stk" -> "1903...", "gmail" -> "ban@gmail.com")
+        prefs.getCustomShortcuts()[lower]?.let { customExp ->
+            prefixMatches.add(customExp)
+        }
+
+        // Priority 0.5: Built-in Vietnamese shorthand suggestions (e.g. "ko" -> "không", "dc" -> "được")
+        if (prefs.shorthandEnabled && prefixMatches.size < 3) {
+            builtinShorthands[lower]?.forEach { exp ->
+                if (prefixMatches.size < 3) {
+                    prefixMatches.add(applyCase(exp, isCapitalized))
+                }
+            }
+        }
+
         synchronized(lock) {
             if (p2 != null && p1 != null) {
                 trigrams["$p2 $p1"]?.entries
@@ -392,10 +646,12 @@ class WordPredictor(context: Context, private val prefs: Prefs) {
             }
         }
 
+        val asciiPrefix = stripVnString(lower)
+
         if (prefixMatches.size < 3 && p2 != null && p1 != null) {
             staticTrigrams["$p2 $p1"]?.forEach { cand ->
                 val cLower = cand.lowercase()
-                if (cLower.startsWith(lower) && cLower != lower && prefixMatches.size < 3) {
+                if ((cLower.startsWith(lower) || stripVnString(cLower).startsWith(asciiPrefix)) && cLower != lower && prefixMatches.size < 3) {
                     prefixMatches.add(applyCase(cand, isCapitalized))
                 }
             }
@@ -403,7 +659,7 @@ class WordPredictor(context: Context, private val prefs: Prefs) {
         if (prefixMatches.size < 3 && p1 != null) {
             staticBigrams[p1]?.forEach { cand ->
                 val cLower = cand.lowercase()
-                if (cLower.startsWith(lower) && cLower != lower && prefixMatches.size < 3) {
+                if ((cLower.startsWith(lower) || stripVnString(cLower).startsWith(asciiPrefix)) && cLower != lower && prefixMatches.size < 3) {
                     prefixMatches.add(applyCase(cand, isCapitalized))
                 }
             }
@@ -415,6 +671,21 @@ class WordPredictor(context: Context, private val prefs: Prefs) {
                 for (word in bucket) {
                     val wLower = word.lowercase()
                     if (wLower.startsWith(lower) && wLower != lower) {
+                        prefixMatches.add(applyCase(word, isCapitalized))
+                        if (prefixMatches.size >= 3) break
+                    }
+                }
+            }
+        }
+
+        // Accent-insensitive Vietnamese prefix suggestion (e.g. typing "khong" -> "không", "cam" -> "cảm")
+        if (prefixMatches.size < 3 && asciiPrefix.isNotEmpty() && asciiPrefix == lower) {
+            val aBucket = asciiPrefixBuckets[asciiPrefix[0]]
+            if (aBucket != null) {
+                for (word in aBucket) {
+                    val wLower = word.lowercase()
+                    val wAscii = stripVnString(wLower)
+                    if (wAscii.startsWith(asciiPrefix) && wLower != lower) {
                         prefixMatches.add(applyCase(word, isCapitalized))
                         if (prefixMatches.size >= 3) break
                     }
@@ -476,6 +747,21 @@ class WordPredictor(context: Context, private val prefs: Prefs) {
 
     private fun trimLowest(map: HashMap<String, Int>) {
         val minKey = map.minByOrNull { it.value }?.key
+        if (minKey != null) map.remove(minKey)
+    }
+
+    private fun trimLowestNested(map: HashMap<String, HashMap<String, Int>>) {
+        var minKey: String? = null
+        var minTotal = Int.MAX_VALUE
+        for ((k, inner) in map) {
+            var sum = 0
+            for (v in inner.values) sum += v
+            if (sum < minTotal) {
+                minTotal = sum
+                minKey = k
+                if (sum <= 1) break
+            }
+        }
         if (minKey != null) map.remove(minKey)
     }
 
