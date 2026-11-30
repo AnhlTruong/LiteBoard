@@ -1439,7 +1439,7 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
             before.endsWith("? ") ||
             before.endsWith("\n")
         if (shouldCap && keyboardView.page == KeyboardPage.LETTERS) {
-            keyboardView.shiftState = ShiftState.ONCE
+            keyboardView.shiftState = ShiftState.ONCECE
         }
     }
 
@@ -1513,7 +1513,9 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
             if (prefs.smartEnglishDetect && ch.isLetter() && rawWordBuffer.length >= 2) {
                 val rawStr = rawWordBuffer.toString()
                 val rawDiffers = !rawStr.equals(candidateWord, ignoreCase = true)
-                if (rawDiffers) {
+                val isProtectedVnShorthand = predictor.isKnownShorthand(candidateWord) ||
+                    rawStr.lowercase().startsWith("dd")
+                if (rawDiffers && !isProtectedVnShorthand) {
                     val invalidVn = !predictor.isValidVietnameseSyllable(candidateWord)
                     val exactEn = rawStr.length >= 4 && predictor.isEnglishWord(rawStr) && !predictor.isKnownWord(candidateWord)
                     if (invalidVn || exactEn) {

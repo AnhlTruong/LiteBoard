@@ -285,6 +285,11 @@ class WordPredictor(context: Context, private val prefs: Prefs) {
         return englishWordSet.contains(word.lowercase())
     }
 
+    fun isKnownShorthand(word: String): Boolean {
+        val l = word.lowercase()
+        return builtinShorthands.containsKey(l) || prefs.getCustomShortcuts().containsKey(l)
+    }
+
     /**
      * Strict Vietnamese syllable phonotactic validator.
      * Returns false immediately when an impossible Vietnamese cluster appears
