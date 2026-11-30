@@ -498,7 +498,7 @@ class LiteKeyboardView(
                 KeyAction.BACKSPACE -> drawBackspaceIcon(canvas, item.rect, fgColor)
                 KeyAction.EMOJI -> drawEmojiIcon(canvas, item.rect, fgColor)
                 KeyAction.ENTER -> {
-                    if (enterLabel.isEmpty()) {
+                    if (shiftState != ShiftState.OFF || enterLabel.isEmpty()) {
                         drawEnterIcon(canvas, item.rect, fgColor)
                     } else {
                         textPaint.color = fgColor
@@ -621,11 +621,59 @@ class LiteKeyboardView(
         else -> def.label
     }
 
+    @Volatile var nextCharBoosts: Map<Char, Float> = emptyMap()
+
+    /**
+     * Apple-style Dynamic Key Hitbox Resizing (US 8,232,973 principle):
+     * - Center 52% core tap on any key ALWAYS respects the exact key tapped.
+     * - Edge/border taps or gap taps evaluate nearby letter keys using probability-weighted
+     *   Euclidean distance (expanding likely next keys up to ~30% into neighbor borders).
+     */
     private fun findKeyAt(x: Float, y: Float): RenderedKey? {
-        for (k in renderedKeys) {
-            if (k.rect.contains(x, y)) return k
+        val direct = renderedKeys.firstOrNull { it.rect.contains(x, y) }
+
+        if (!prefs.dynamicHitboxEnabled || page != KeyboardPage.LETTERS || nextCharBoosts.isEmpty()) {
+            if (direct != null) return direct
+            return renderedKeys.minByOrNull {
+                val dx = it.rect.centerX() - x
+                val dy = it.rect.centerY() - y
+                dx * dx + dy * dy
+            }
         }
-        return renderedKeys.minByOrNull {
+
+        if (direct != null) {
+            if (direct.def.action != KeyAction.CHAR) return direct
+            val cx = direct.rect.centerX()
+            val cy = direct.rect.centerY()
+            if (abs(x - cx) <= direct.rect.width() * 0.26f && abs(y - cy) <= direct.rect.height() * 0.26f) {
+                return direct
+            }
+        }
+
+        val refRect = direct?.rect ?: renderedKeys.firstOrNull { it.def.action == KeyAction.CHAR }?.rect
+        val maxDx = (refRect?.width() ?: (36f * dp)) * 1.25f
+        val maxDy = (refRect?.height() ?: (48f * dp)) * 1.05f
+
+        var bestKey: RenderedKey? = direct
+        var bestScore = Float.MAX_VALUE
+
+        for (k in renderedKeys) {
+            if (k.def.action != KeyAction.CHAR) continue
+            val label = k.def.label
+            if (label.length != 1) continue
+            val dx = k.rect.centerX() - x
+            val dy = k.rect.centerY() - y
+            if (abs(dx) > maxDx || abs(dy) > maxDy) continue
+
+            val rawDist = kotlin.math.sqrt(dx * dx + dy * dy)
+            val boost = nextCharBoosts[label[0].lowercaseChar()] ?: 0f
+            val effectiveDist = rawDist * (1.0f - 0.30f * boost)
+            if (effectiveDist < bestScore) {
+                bestScore = effectiveDist
+                bestKey = k
+            }
+        }
+        return bestKey ?: renderedKeys.minByOrNull {
             val dx = it.rect.centerX() - x
             val dy = it.rect.centerY() - y
             dx * dx + dy * dy

@@ -113,6 +113,53 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("smart_learning", true)
         set(value) = sp.edit().putBoolean("smart_learning", value).apply()
 
+    var dynamicHitboxEnabled: Boolean
+        get() = sp.getBoolean("dynamic_hitbox", true)
+        set(value) = sp.edit().putBoolean("dynamic_hitbox", value).apply()
+
+    var smartEnglishDetect: Boolean
+        get() = sp.getBoolean("smart_english_detect", true)
+        set(value) = sp.edit().putBoolean("smart_english_detect", value).apply()
+
+    var shorthandEnabled: Boolean
+        get() = sp.getBoolean("shorthand_enabled", true)
+        set(value) = sp.edit().putBoolean("shorthand_enabled", value).apply()
+
+    fun getCustomShortcuts(): Map<String, String> {
+        val raw = sp.getString("custom_shortcuts_v1", "") ?: ""
+        if (raw.isBlank()) return emptyMap()
+        val map = LinkedHashMap<String, String>()
+        raw.split('\n').forEach { line ->
+            val idx = line.indexOf('\t')
+            if (idx > 0 && idx < line.length - 1) {
+                val k = line.substring(0, idx).trim().lowercase()
+                val v = line.substring(idx + 1).trim()
+                if (k.isNotEmpty() && v.isNotEmpty()) map[k] = v
+            }
+        }
+        return map
+    }
+
+    fun addCustomShortcut(trigger: String, expansion: String) {
+        val k = trigger.trim().lowercase().replace("\t", "").replace("\n", "")
+        val v = expansion.trim().replace("\t", " ").replace("\n", " ")
+        if (k.isEmpty() || v.isEmpty()) return
+        val current = LinkedHashMap(getCustomShortcuts())
+        current[k] = v
+        saveCustomShortcuts(current)
+    }
+
+    fun removeCustomShortcut(trigger: String) {
+        val current = LinkedHashMap(getCustomShortcuts())
+        current.remove(trigger.trim().lowercase())
+        saveCustomShortcuts(current)
+    }
+
+    private fun saveCustomShortcuts(map: Map<String, String>) {
+        val payload = map.entries.joinToString("\n") { "${it.key}\t${it.value}" }
+        sp.edit().putString("custom_shortcuts_v1", payload).apply()
+    }
+
     var quickClipboardChip: Boolean
         get() = sp.getBoolean("quick_clip_chip", true)
         set(value) = sp.edit().putBoolean("quick_clip_chip", value).apply()

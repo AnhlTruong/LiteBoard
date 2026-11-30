@@ -86,7 +86,10 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
     private var quickClipItem: ClipItem? = null
     private var quickClipDismissedKey: String? = null
     private var lastSeenClipKey: String? = null
+    private var lastSeenClipTimestamp: Long = -1L
     private var quickClipShownOnce: Boolean = false
+    private val rawWordBuffer = StringBuilder()
+    private var englishLockForCurrentWord: Boolean = false
     private var translateModeActive: Boolean = false
     private val translateBuffer = StringBuilder()
 
@@ -120,12 +123,25 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
         }
 
         if (captured != null) {
-            val isBrandNew = captured.key != lastSeenClipKey
-            lastSeenClipKey = captured.key
-            if (isBrandNew && showQuickChip && prefs.quickClipboardChip) {
-                quickClipItem = captured
-                quickClipDismissedKey = null
-                quickClipShownOnce = false
+            val clipTs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                desc?.timestamp ?: 0L
+            } else 0L
+            val isBrandNew = (captured.key != lastSeenClipKey) ||
+                (clipTs > 0L && clipTs != lastSeenClipTimestamp)
+            if (showQuickChip) {
+                lastSeenClipKey = captured.key
+                if (clipTs > 0L) lastSeenClipTimestamp = clipTs
+                if (isBrandNew && prefs.quickClipboardChip) {
+                    quickClipItem = captured
+                    quickClipDismissedKey = null
+                    quickClipShownOnce = false
+                }
+            } else {
+                val isStale = clipTs > 0L && (System.currentTimeMillis() - clipTs > 15_000L)
+                if (isStale) {
+                    lastSeenClipKey = captured.key
+                    lastSeenClipTimestamp = clipTs
+                }
             }
         }
 
@@ -162,8 +178,14 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
         }
     }
 
+    override fun onWindowShown() {
+        super.onWindowShown()
+        captureCurrentClipboard(showQuickChip = true)
+    }
+
     override fun onFinishInputView(finishingInput: Boolean) {
         consumeQuickClipIfShown()
+        resetRawWordTracking()
         if (translateModeActive) exitTranslateMode(commitComposing = true)
         if (::keyboardView.isInitialized) keyboardView.dismissKeyPopup()
         predictor.flushNow()
@@ -659,6 +681,11 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
         }
     }
 
+    private fun resetRawWordTracking() {
+        rawWordBuffer.clear()
+        englishLockForCurrentWord = false
+    }
+
     private fun clearUndoState() {
         lastAutoRaw = null
         lastAutoCommitted = null
@@ -674,9 +701,11 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
         showKeyboardPanel()
 
         consumeQuickClipIfShown()
+        resetRawWordTracking()
         if (translateModeActive) exitTranslateMode(commitComposing = false)
-        // Check if user copied something brand new right before tapping the text box
+        // Check immediately AND again after 140ms once Android 10-15 IME window gains clipboard focus
         captureCurrentClipboard(showQuickChip = true)
+        mainHandler.postDelayed({ captureCurrentClipboard(showQuickChip = true) }, 140L)
 
         keyboardView.enterLabel = when ((info?.imeOptions ?: 0) and EditorInfo.IME_MASK_ACTION) {
             EditorInfo.IME_ACTION_SEARCH -> "Tìm"
@@ -835,6 +864,11 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
 
         val gen = suggestGen.incrementAndGet()
         suggestExecutor.execute {
+            if (prefs.dynamicHitboxEnabled) {
+                keyboardView.nextCharBoosts = predictor.predictNextCharBoosts(currentWord, prefs.vietnameseMode)
+            } else if (keyboardView.nextCharBoosts.isNotEmpty()) {
+                keyboardView.nextCharBoosts = emptyMap()
+            }
             val res: SuggestionResult
             val replaceMode: Boolean
             if (currentWord.isNotEmpty()) {
@@ -1444,21 +1478,52 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
 
         if (text.length == 1 && prefs.vietnameseMode != VietnameseMode.OFF && keyboardView.page == KeyboardPage.LETTERS) {
             val ch = text[0]
+            val currentWord = getCurrentWordBeforeCursor()
+
+            if (ch.isLetter()) {
+                if (currentWord.isEmpty()) {
+                    resetRawWordTracking()
+                } else if (rawWordBuffer.isEmpty()) {
+                    rawWordBuffer.append(currentWord)
+                }
+                rawWordBuffer.append(ch)
+
+                if (englishLockForCurrentWord) {
+                    ic.commitText(text, 1)
+                    updateTopBarState()
+                    return
+                }
+            } else if (prefs.vietnameseMode != VietnameseMode.VNI || !ch.isDigit()) {
+                resetRawWordTracking()
+            }
+
             val lower = ch.lowercaseChar()
             val isPossibleModifier = when (prefs.vietnameseMode) {
                 VietnameseMode.TELEX -> lower in "sfrxzaeowd" || lower == 'j'
                 VietnameseMode.VNI -> lower in "0123456789"
                 VietnameseMode.OFF -> false
             }
-            if (isPossibleModifier) {
-                val currentWord = getCurrentWordBeforeCursor()
-                if (currentWord.isNotEmpty()) {
-                    val transformed = VietnameseEngine.processChar(currentWord, ch, prefs.vietnameseMode)
-                    if (transformed != currentWord + ch) {
+
+            val candidateWord = if (isPossibleModifier && currentWord.isNotEmpty()) {
+                VietnameseEngine.processChar(currentWord, ch, prefs.vietnameseMode)
+            } else {
+                currentWord + ch
+            }
+
+            if (prefs.smartEnglishDetect && ch.isLetter() && rawWordBuffer.length >= 2) {
+                val rawStr = rawWordBuffer.toString()
+                val rawDiffers = !rawStr.equals(candidateWord, ignoreCase = true)
+                if (rawDiffers) {
+                    val invalidVn = !predictor.isValidVietnameseSyllable(candidateWord)
+                    val exactEn = rawStr.length >= 4 && predictor.isEnglishWord(rawStr) && !predictor.isKnownWord(candidateWord)
+                    if (invalidVn || exactEn) {
+                        englishLockForCurrentWord = true
                         ic.beginBatchEdit()
                         try {
-                            ic.deleteSurroundingText(currentWord.length, 0)
-                            ic.commitText(transformed, 1)
+                            if (currentWord.isNotEmpty()) {
+                                ic.deleteSurroundingText(currentWord.length, 0)
+                            }
+                            ic.commitText(rawStr, 1)
                         } finally {
                             ic.endBatchEdit()
                         }
@@ -1466,6 +1531,18 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
                         return
                     }
                 }
+            }
+
+            if (candidateWord != currentWord + ch) {
+                ic.beginBatchEdit()
+                try {
+                    ic.deleteSurroundingText(currentWord.length, 0)
+                    ic.commitText(candidateWord, 1)
+                } finally {
+                    ic.endBatchEdit()
+                }
+                updateTopBarState()
+                return
             }
         }
 
@@ -1524,6 +1601,10 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
             ic.commitText("", 1)
         } else {
             ic.deleteSurroundingText(1, 0)
+            if (rawWordBuffer.isNotEmpty()) {
+                rawWordBuffer.deleteCharAt(rawWordBuffer.length - 1)
+                if (rawWordBuffer.isEmpty()) englishLockForCurrentWord = false
+            }
         }
         updateAutoCap()
         updateTopBarState()
@@ -1560,6 +1641,7 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
         if (count > 0) {
             ic.deleteSurroundingText(count, 0)
         }
+        resetRawWordTracking()
         updateTopBarState()
     }
 
@@ -1618,6 +1700,7 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
             }
         }
 
+        resetRawWordTracking()
         ic.commitText(" ", 1)
         lastSpaceTime = now
         updateAutoCap()
@@ -1642,6 +1725,20 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
             predictor.learnSequence(prev2, prev1, currentWord)
         }
         predictor.flushNow()
+
+        resetRawWordTracking()
+
+        // Shift + Enter -> insert literal newline instead of sending message!
+        if (keyboardView.shiftState != ShiftState.OFF) {
+            ic.commitText("\n", 1)
+            if (keyboardView.shiftState == ShiftState.ON) {
+                keyboardView.shiftState = ShiftState.OFF
+                keyboardView.invalidate()
+            }
+            updateAutoCap()
+            updateTopBarState()
+            return
+        }
 
         val imeAction = (currentInputEditorInfo?.imeOptions ?: 0) and EditorInfo.IME_MASK_ACTION
         if (imeAction != EditorInfo.IME_ACTION_NONE && imeAction != EditorInfo.IME_ACTION_UNSPECIFIED) {
