@@ -1731,7 +1731,7 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
         // Shift + Enter -> insert literal newline instead of sending message!
         if (keyboardView.shiftState != ShiftState.OFF) {
             ic.commitText("\n", 1)
-            if (keyboardView.shiftState == ShiftState.ON) {
+            if (keyboardView.shiftState == ShiftState.ONCE) {
                 keyboardView.shiftState = ShiftState.OFF
                 keyboardView.invalidate()
             }
