@@ -1439,7 +1439,7 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
             before.endsWith("? ") ||
             before.endsWith("\n")
         if (shouldCap && keyboardView.page == KeyboardPage.LETTERS) {
-            keyboardView.shiftState = ShiftState.ONCECE
+            keyboardView.shiftState = ShiftState.ONCE
         }
     }
 
