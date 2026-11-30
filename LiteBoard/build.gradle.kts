@@ -1,4 +1,61 @@
 plugins {
-    id("com.android.application") version "8.7.3" apply false
-    id("org.jetbrains.kotlin.android") version "2.0.21" apply false
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+}
+
+android {
+    namespace = "com.liteboard.ime"
+    compileSdk = 35
+
+    defaultConfig {
+        applicationId = "com.liteboard.ime"
+        minSdk = 24
+        targetSdk = 35
+        versionCode = 19
+        versionName = "2.3.1"
+    }
+
+    signingConfigs {
+        create("release") {
+            val keystoreFile = file("liteboard-release.jks")
+            if (keystoreFile.exists()) {
+                storeFile = keystoreFile
+                storePassword = System.getenv("KEYSTORE_PASSWORD") ?: "liteboard123"
+                keyAlias = System.getenv("KEY_ALIAS") ?: "liteboard"
+                keyPassword = System.getenv("KEY_PASSWORD") ?: "liteboard123"
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+            signingConfig = if (file("liteboard-release.jks").exists()) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
+        }
+        debug {
+            isMinifyEnabled = false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+}
+
+dependencies {
+    // Pure Android SDK + Kotlin stdlib: zero heavy UI dependencies.
 }
