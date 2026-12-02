@@ -1483,7 +1483,8 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
             if (ch.isLetter()) {
                 if (currentWord.isEmpty()) {
                     resetRawWordTracking()
-                } else if (rawWordBuffer.isEmpty()) {
+                } else if (rawWordBuffer.isEmpty() || (englishLockForCurrentWord && !currentWord.equals(rawWordBuffer.toString(), ignoreCase = true))) {
+                    resetRawWordTracking()
                     rawWordBuffer.append(currentWord)
                 }
                 rawWordBuffer.append(ch)
@@ -1601,11 +1602,18 @@ class LiteBoardService : InputMethodService(), KeyboardListener {
         val selected = ic.getSelectedText(0)
         if (!TextUtils.isEmpty(selected)) {
             ic.commitText("", 1)
+            resetRawWordTracking()
         } else {
             ic.deleteSurroundingText(1, 0)
-            if (rawWordBuffer.isNotEmpty()) {
-                rawWordBuffer.deleteCharAt(rawWordBuffer.length - 1)
-                if (rawWordBuffer.isEmpty()) englishLockForCurrentWord = false
+            // Always unlock English mode on Backspace so fixing a typo (e.g. muuu -> muo) immediately restores Telex!
+            englishLockForCurrentWord = false
+            val remaining = getCurrentWordBeforeCursor()
+            if (remaining.isEmpty()) {
+                rawWordBuffer.clear()
+            } else if (rawWordBuffer.length > remaining.length) {
+                rawWordBuffer.setLength(remaining.length)
+            } else if (rawWordBuffer.isEmpty()) {
+                rawWordBuffer.append(remaining)
             }
         }
         updateAutoCap()
