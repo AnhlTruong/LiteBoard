@@ -25,14 +25,16 @@ jobs:
           gradle-version: '8.10.2'
 
       - name: Build Release & Debug APKs
-        env:
-          KEYSTORE_B64: ${{ secrets.LITEBOARD_KEYSTORE_BASE64 }}
         run: |
-          if [ -f "LiteBoard/settings.gradle.kts" ]; then cd LiteBoard; fi
-          if [ -n "$KEYSTORE_B64" ]; then
-            echo "$KEYSTORE_B64" | base64 --decode > app/liteboard-release.jks
-          elif [ ! -f "app/liteboard-release.jks" ]; then
-            keytool -genkeypair -v \
+          if [ -f "LiteBoard-Android-IME.zip" ]; then
+            rm -rf _src && mkdir -p _src
+            unzip -oq LiteBoard-Android-IME.zip -d _src
+            cd _src/LiteBoard
+          elif [ -f "LiteBoard/settings.gradle.kts" ]; then
+            cd LiteBoard
+          fi
+          if [ ! -f "app/liteboard-release.jks" ]; then
+            keytool -genkeypair -noprompt \
               -keystore app/liteboard-release.jks \
               -alias liteboard \
               -keyalg RSA -keysize 2048 -validity 10000 \
@@ -40,15 +42,18 @@ jobs:
               -dname "CN=LiteBoard, OU=IME, O=LiteBoard, L=HCM, S=VN, C=VN"
           fi
           gradle assembleRelease assembleDebug --stacktrace
+          mkdir -p "$GITHUB_WORKSPACE/dist/release" "$GITHUB_WORKSPACE/dist/debug"
+          cp app/build/outputs/apk/release/*.apk "$GITHUB_WORKSPACE/dist/release/"
+          cp app/build/outputs/apk/debug/*.apk "$GITHUB_WORKSPACE/dist/debug/"
 
-      - name: Upload Release APK (Ultra-light R8 minified)
+      - name: Upload Release APK
         uses: actions/upload-artifact@v4
         with:
           name: LiteBoard-Release-APK
-          path: "**/app/build/outputs/apk/release/*.apk"
+          path: dist/release/*.apk
 
       - name: Upload Debug APK
         uses: actions/upload-artifact@v4
         with:
           name: LiteBoard-Debug-APK
-          path: "**/app/build/outputs/apk/debug/*.apk"
+          path: dist/debug/*.apk
