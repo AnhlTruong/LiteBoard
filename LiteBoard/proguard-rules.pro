@@ -1,3 +1,0 @@
--keep class com.liteboard.ime.LiteBoardService { *; }
--keep class com.liteboard.ime.SettingsActivity { *; }
--dontwarn kotlin.**
